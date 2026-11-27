@@ -410,7 +410,7 @@ Stores no data of its own. Whichever `node` comes first in the `PATH` is the one
 
 ### Pointing MRRobotIA to it
 
-`tools.node.path` in the target file, pointing to the `node` executable (`node.exe` on Windows). `--check-tools` reads it, and MRRobotIA puts its folder first in the `PATH` of every promptfoo process (the version query and the run); nothing else is added to that environment. If the file does not exist, the `PATH` is left alone and H5-PROMPTFOO reports `H5-PROMPTFOO-NODE-NO-ENCONTRADO` (INFO).
+`tools.node.path` in the target file, pointing to the `node` executable (`node.exe` on Windows; it must be named `node` or `node.exe`, case-insensitive, because its whole folder is put first). `--check-tools` reads it, and MRRobotIA puts its folder first in the `PATH` of every promptfoo process (the version query and the run); nothing else is added to that environment. If the file does not exist or the path is a folder, the `PATH` is left alone and H5-PROMPTFOO reports `H5-PROMPTFOO-NODE-NO-ENCONTRADO` (INFO); if it exists under another name, the `PATH` is left alone too and it reports `H5-PROMPTFOO-NODE-NOMBRE` (INFO).
 
 
 ## promptfoo (pinned version: 0.126.0)

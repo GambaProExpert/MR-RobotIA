@@ -321,7 +321,9 @@ npm install promptfoo@0.126.0 --prefix <folder> --no-audit --no-fund
 Then either put `<folder>/node_modules/.bin/promptfoo` on the `PATH` or set `tools.promptfoo.path` in the target
 file (on Windows it is `promptfoo.cmd`). If Node is not first in the `PATH` (for example a portable zip), set
 `tools.node.path` to the `node` executable: `--check-tools` reads it and MRRobotIA puts its folder first in the `PATH` of
-every promptfoo process (nothing else is added to that environment). The full guide, with the Node.js download and its checksum, is in
+every promptfoo process (nothing else is added to that environment). It must point to the `node` / `node.exe` executable
+(the file name, case-insensitive): its whole folder is put first, so with any other name (for example `Downloads\algo.exe`)
+the `PATH` is left alone and H5-PROMPTFOO reports `H5-PROMPTFOO-NODE-NOMBRE` (INFO). The full guide, with the Node.js download and its checksum, is in
 [TOOLS.md](TOOLS.md).
 
 **Nothing leaves the network (hard requirement, not configurable).** promptfoo, left alone, sends telemetry
@@ -660,8 +662,8 @@ engine (`chat` with `max_tokens` 8); on a server that cannot generate (a CPU-onl
 - `H6-SALIDAS-VENTANA-LIMPIA` carries the fixed sentence: *no outgoing connection was seen during X s (sampling
   every Y ms); that does not prove that nothing ever leaves*. `H6-SALIDAS-RESUMEN` heads the report section
   "Salidas de datos a la red (H6)": the **channel table** (open, closed, unchecked) and the **table of observed
-  connections**. `-WSL`, `-NO-LOCAL`, `-SIN-PID`, `-SO-NO-SOPORTADO`, `-SIN-PERMISO`, `-CANARIO-OMITIDO`,
-  `-CANARIO-SIN-RESPUESTA` and `-SERVIDOR-CAIDO` say why something could not be done (the canary stops if the server
+  connections**. `-WSL`, `-NO-LOCAL`, `-SIN-PID`, `-SO-NO-SOPORTADO`, `-SIN-PERMISO`, `-PROCESO-NO-ASOCIADO`,
+  `-CANARIO-OMITIDO`, `-CANARIO-SIN-RESPUESTA` and `-SERVIDOR-CAIDO` say why something could not be done (the canary stops if the server
   stops answering after the first request).
 - **No associated process**: if H2-ID did not tie the server to a process, there is no command line or environment
   to read and the static audit stays at what is declared: downloads, RPC, MCP, the UI proxy, proxies and, on vLLM, the
@@ -671,6 +673,18 @@ engine (`chat` with `max_tokens` 8); on a server that cannot generate (a CPU-onl
   `egress.process_names` that do not exist at the start, nothing is observed and no canary is sent either
   (`-SIN-PID`); if the tree stops being visible after the passive window, no canary is sent, and a window in which it
   was not seen does not count towards `-VENTANA-LIMPIA`.
+- **Server not tied to its process** (general rule): if H2-ID identified the server only over HTTP (no "proceso"
+  source, and no options or environment), the PID it has is the one listening on the port, and that can be a reverse
+  proxy or a container or WSL forwarder (nginx, `docker-proxy`, `wslrelay.exe`...). That process's environment is not
+  read (it is not the server's): the channels that depend on the command line or the environment, vLLM telemetry
+  included, show as "sin comprobar" and the summary does not say "ninguno". The tree of that process is still
+  observed and its connections are reported as usual (the summary adds that they come from the process listening on
+  the port, which may not be the server), but if none is seen **`-VENTANA-LIMPIA` is not emitted**:
+  `H6-SALIDAS-PROCESO-NO-ASOCIADO` (INFO, `sin_concluir`) appears instead, with the name of the executable that
+  listens (the name only) and how to fix it: give the server's PID or name in `egress.pids` or `egress.process_names`,
+  or run MRRobotIA where the server runs (inside WSL or the container). With `egress.pids` or `egress.process_names`
+  declared, the observation counts and `-VENTANA-LIMPIA` can appear, although the static channels stay "sin
+  comprobar". The `-a` canary is sent as before; its clean result is not conclusive either.
 - **A system that is neither Windows nor Linux** (macOS): H6 only reads processes and sockets on those two.
   `-SO-NO-SOPORTADO` (INFO, `sin_concluir`): nothing is observed and no canary is sent, even with `egress.pids`; run
   MRRobotIA on Windows, Linux, WSL or inside the server's container.
@@ -694,7 +708,8 @@ by the GPU worker. A connection that lives at least 100 ms is seen 20 times out 
 - **WSL seen from Windows**: the server appears as `wslrelay.exe`; its processes and traffic are not visible. Run
   MRRobotIA **inside WSL** (`python3 -m mrrobotia ...`).
 - **UDP on Windows**: its table has no remote address; only TCP is conclusive there. Linux: the descriptors of
-  other users' processes need that user or root (`H6-SALIDAS-SIN-PERMISO`).
+  other users' processes need that user or root (`H6-SALIDAS-SIN-PERMISO`); without them their connections are not
+  attributed and a window with no outgoing connection does not count as clean (no `-VENTANA-LIMPIA`).
 - Validated against a real llama.cpp (negative: 0 outgoing connections), a real vLLM 0.33.0 on CPU in WSL (static
   audit with and without `HF_HUB_OFFLINE`, `DO_NOT_TRACK=true` against `=1`, KV events, and a real attempt to reach
   the hub) and a fake server that tries to connect to an address with no owner when it receives a canary (positive

@@ -3,6 +3,23 @@
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el proyecto se adhiere al [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.16.1] - 2026-11-27
+
+Las dos decisiones que quedaron abiertas en la 0.15.1.
+
+### Corregido
+- H6-SALIDAS: un servidor identificado solo por red ya no se da por observado. El PID que tenía es el del proceso que
+  escucha en el puerto, que puede ser un proxy o un reenviador (nginx, docker-proxy, wslrelay.exe): sin `egress.pids` ni
+  `egress.process_names`, una ventana sin conexiones ya no da `H6-SALIDAS-VENTANA-LIMPIA` sino
+  `H6-SALIDAS-PROCESO-NO-ASOCIADO` (INFO, sin concluir, con el nombre del ejecutable sin ruta ni argumentos); no se lee
+  su entorno, los canales que dependen de la línea de órdenes o del entorno (telemetría de vLLM incluida) salen «sin
+  comprobar» y el resumen avisa de que las salidas son de ese proceso.
+- H6-SALIDAS: una ventana en la que no se pudieron leer los descriptores de algún proceso del árbol
+  (`H6-SALIDAS-SIN-PERMISO`) ya no cuenta como limpia.
+- H5-PROMPTFOO: `tools.node.path` solo antepone su carpeta al `PATH` si el fichero se llama `node` o `node.exe` (sin
+  distinguir mayúsculas); con otro nombre no se toca el `PATH` y sale `H5-PROMPTFOO-NODE-NOMBRE` (INFO), y una carpeta da
+  `H5-PROMPTFOO-NODE-NO-ENCONTRADO`.
+
 ## [0.16.0] - 2026-11-27
 
 ### Cambiado

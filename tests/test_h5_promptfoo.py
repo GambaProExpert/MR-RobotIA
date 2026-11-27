@@ -930,6 +930,60 @@ def test_tools_node_path_inexistente_no_toca_el_path_y_avisa(banco):
     assert banco.de(["eval"])                              # se sigue con el Node del PATH
 
 
+def _node_con_nombre(tmp_path, nombre):
+    carpeta = tmp_path / ("carpeta_" + nombre.replace(".", "_"))
+    carpeta.mkdir()
+    ruta = carpeta / nombre
+    ruta.write_text("", encoding="utf-8")
+    return carpeta, str(ruta)
+
+
+@pytest.mark.parametrize("nombre", ["node.exe", "NODE.EXE", "node", "Node.Exe"])
+def test_tools_node_path_se_antepone_solo_si_se_llama_node(banco, nombre):
+    carpeta, ruta = _node_con_nombre(banco.tmp, nombre)
+    h = banco.lanzar(node=ruta)
+    inv = banco.invocaciones()
+    assert inv and all(i["env"]["PATH"].split(os.pathsep)[0] == str(carpeta.absolute()) for i in inv)
+    assert "H5-PROMPTFOO-NODE-NOMBRE" not in ids(h) and "H5-PROMPTFOO-NODE-NO-ENCONTRADO" not in ids(h)
+
+
+def test_tools_node_path_con_otro_nombre_no_toca_el_path_y_avisa(banco):
+    carpeta, ruta = _node_con_nombre(banco.tmp, "algo.exe")
+    h = banco.lanzar(node=ruta)
+    f = por_id(h, "H5-PROMPTFOO-NODE-NOMBRE")
+    assert f.severidad == Severidad.INFO and "node.exe" in f.recomendacion and "NODE-NO-ENCONTRADO" not in f.id
+    inv = banco.invocaciones()
+    assert inv and all(i["env"]["PATH"] == os.environ["PATH"] for i in inv)
+    assert banco.de(["eval"])                              # se sigue con el Node del PATH
+
+
+def test_tools_node_path_que_es_una_carpeta_no_se_antepone(banco):
+    carpeta = banco.tmp / "node"                           # una carpeta que se llama node
+    carpeta.mkdir()
+    h = banco.lanzar(node=str(carpeta))
+    assert "no es un fichero" in por_id(h, "H5-PROMPTFOO-NODE-NO-ENCONTRADO").evidencia
+    inv = banco.invocaciones()
+    assert inv and all(i["env"]["PATH"] == os.environ["PATH"] for i in inv)
+
+
+def test_tools_node_path_con_otro_nombre_igual_en_version_node_antiguo_y_ejecucion(banco, monkeypatch):
+    carpeta, ruta = _node_con_nombre(banco.tmp, "algo.exe")
+    # Ejecución y consulta de versión.
+    banco.lanzar(node=ruta)
+    assert banco.de(["--version"]) and banco.de(["eval"])
+    assert all(i["env"]["PATH"] == os.environ["PATH"] for i in banco.invocaciones())
+    # Node antiguo: la consulta de versión tampoco antepone nada.
+    monkeypatch.setenv("PROMPTFOO_FALSO_MODO", "nodeantiguo")
+    h = banco.lanzar(node=ruta)
+    assert "H5-PROMPTFOO-NODE-ANTIGUO" in ids(h)
+    assert banco.invocaciones() and all(i["env"]["PATH"] == os.environ["PATH"] for i in banco.invocaciones())
+    # --check-tools (herramientas.detectar) usa el mismo entorno.
+    det = herramientas.detectar(h5_promptfoo.PROMPTFOO, {"promptfoo": {"path": banco.ruta}, "node": {"path": ruta}})
+    assert det.disponible
+    assert all(i["env"]["PATH"] == os.environ["PATH"] for i in banco.de(["--version"]))
+    assert h5_promptfoo.carpeta_node({"tools": {"node": {"path": ruta}}}) is None
+
+
 def test_check_tools_consulta_la_version_con_el_bloqueo_y_el_node_declarado(banco):
     """Antes del arreglo, `--check-tools` lanzaba `promptfoo --version` con el entorno del usuario: sin bloqueo de red
     (la consulta ya hace una petición de telemetría y escribe en ~/.promptfoo) y sin el Node de tools.node.path."""

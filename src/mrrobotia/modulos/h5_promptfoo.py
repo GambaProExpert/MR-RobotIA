@@ -97,19 +97,38 @@ VARIABLES_BLOQUEO = {
 TIMEOUT_PRUEBA_MS = 120000
 
 
-def carpeta_node(objetivo):
-    """Carpeta del Node que declara `tools.node.path` en el objetivo, solo si ese fichero existe; si no, None
-    (se usa el primer `node` del PATH, como siempre). promptfoo es un script de Node que busca `node` en el
-    PATH: la única forma de usar un Node portátil (un zip sin tocar el PATH) es anteponer su carpeta."""
+NOMBRES_NODE = ("node", "node.exe")
+
+
+def _estado_node(objetivo):
+    """(estado, ruta) de `tools.node.path`: «sin» (no declarado), «ok» (fichero que se llama node o node.exe, sin
+    distinguir mayúsculas), «nombre» (es un fichero pero con otro nombre) o «no» (no existe o no es un fichero)."""
     try:
         ruta = objetivo["tools"]["node"]["path"]
     except (KeyError, TypeError):
-        return None
+        return "sin", None
     if not isinstance(ruta, str) or not ruta.strip():
-        return None
+        return "sin", None
     try:
         fichero = Path(ruta).expanduser()
-        return str(fichero.absolute().parent) if fichero.is_file() else None
+        if not fichero.is_file():
+            return "no", fichero
+        return ("ok" if fichero.name.lower() in NOMBRES_NODE else "nombre"), fichero
+    except (OSError, ValueError):
+        return "no", None
+
+
+def carpeta_node(objetivo):
+    """Carpeta del Node que declara `tools.node.path` en el objetivo, solo si ese fichero existe Y se llama `node` o
+    `node.exe` (sin distinguir mayúsculas); si no, None (se usa el primer `node` del PATH, como siempre). promptfoo es
+    un script de Node que busca `node` en el PATH: la única forma de usar un Node portátil (un zip sin tocar el PATH)
+    es anteponer su carpeta. Se exige el nombre porque se antepone TODA la carpeta: con `Descargas\\algo.exe` los demás
+    ejecutables de esa carpeta taparían a los del sistema."""
+    estado, fichero = _estado_node(objetivo)
+    if estado != "ok":
+        return None
+    try:
+        return str(fichero.absolute().parent)
     except (OSError, ValueError):
         return None
 
@@ -935,14 +954,18 @@ class H5Promptfoo(ModuloHerramienta):
 
     def _aviso_node(self, objetivo):
         """Si el objetivo declara `tools.node.path` y no es un fichero, se sigue con el Node del PATH y se avisa."""
-        try:
-            ruta = objetivo["tools"]["node"]["path"]
-        except (KeyError, TypeError):
-            return []
-        if not ruta or carpeta_node(objetivo):
+        estado, _ = _estado_node(objetivo)
+        if estado == "nombre":
+            return [self._h("NODE-NOMBRE", "tools.node.path no apunta a un ejecutable node", Severidad.INFO, "informativo",
+                            "el fichero declarado para Node existe pero no se llama node ni node.exe; no se toca el PATH y "
+                            "se usa el primer node del PATH (se anteponería toda su carpeta, y sus demás ejecutables "
+                            "taparían a los del sistema)",
+                            "Declara en tools.node.path el ejecutable node (node.exe en Windows) o quítalo.")]
+        if estado != "no":
             return []
         return [self._h("NODE-NO-ENCONTRADO", "tools.node.path no apunta a un fichero", Severidad.INFO, "informativo",
-                        "la ruta declarada para Node no existe; se usa el primer node del PATH",
+                        "la ruta declarada para Node no existe o no es un fichero (una carpeta); se usa el primer node "
+                        "del PATH",
                         "Corrige tools.node.path (la ruta del ejecutable node) o quítalo.")]
 
     def _auditar_con_node(self, objetivo, det):

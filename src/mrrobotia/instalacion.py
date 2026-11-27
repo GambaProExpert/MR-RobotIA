@@ -307,7 +307,8 @@ CATALOGO = {
         "signed (SHASUMS256.txt.sig) for whoever wants to verify it with the Node.js release keys.",
         cache={"*": "stores no data of its own"},
         nota="Put the unzipped folder (node.exe) or its bin folder first in the PATH, or point to node with "
-             "tools.node.path: --check-tools reads it, and MRRobotIA puts its folder first in the PATH of every "
+             "tools.node.path (it must point to the node / node.exe executable): --check-tools reads it, and "
+             "MRRobotIA puts its folder first in the PATH of every "
              "promptfoo process (and nothing else is added to that environment). Without tools.node.path, whichever "
              "Node comes first in the PATH is the one promptfoo uses. The Node commands have not been run (the "
              "validation installed Node with the 'node' npm package)."),

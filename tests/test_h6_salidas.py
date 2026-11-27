@@ -29,8 +29,9 @@ def leer(nombre):
 
 
 def servidor(tipo="vllm", **kw):
-    return ServidorDetectado(**{"tipo": tipo, "host": "127.0.0.1", "puerto": 8000, "fuentes": ["http"],
-                                "enlace": "loopback", **kw})
+    # Con PID, por defecto el servidor está asociado a su proceso (fuente «proceso»); sin PID, solo se vio por red.
+    return ServidorDetectado(**{"tipo": tipo, "host": "127.0.0.1", "puerto": 8000,
+                                "fuentes": ["proceso"] if kw.get("pid") else ["http"], "enlace": "loopback", **kw})
 
 
 def fila(local="10.0.0.2", puerto_local=50000, remota=EXTERNA, puerto=443, estado="ESTABLISHED", pid=10, proto="tcp"):
@@ -675,6 +676,119 @@ def test_seccion_del_informe_y_frase_de_limites(ventanas_cortas):
     assert "## Salidas de datos a la red (H6)" in md and "| Canal | Estado |" in md and "TELEMETRIA" in md
     assert "No prueba que nunca salga nada" in md
     json.loads(informe.to_json())
+
+
+# ------------------------------------------------------------------------------------------------ servidor no asociado
+def solo_http(**kw):
+    """Servidor identificado solo por HTTP: el PID es el que escucha en el puerto, sin opciones ni entorno."""
+    return servidor("vllm", pid=10, fuentes=["http"], **kw)
+
+
+PROXY = lambda: {10: (1, "docker-proxy")}
+CFG_PASIVA = {"passive_window": 1, "interval_ms": 50}
+
+
+def test_no_asociado_criterio():
+    assert h6.no_asociado(servidor("vllm", pid=10, fuentes=["http"]))
+    assert h6.no_asociado(servidor("vllm"))                                    # sin PID: lo que ya cubría sin_proceso_legible
+    assert not h6.no_asociado(servidor("vllm", pid=10))                        # fuente proceso
+    assert not h6.no_asociado(servidor("vllm", pid=10, fuentes=["http"], entorno={"VLLM_LOGGING_LEVEL": "INFO"}))
+    assert not h6.no_asociado(servidor("llama.cpp", pid=10, fuentes=["http"], opciones={"offline": True}))
+
+
+def test_solo_http_ventana_sin_conexiones_no_es_limpia():
+    hs = modulo(solo_http(), explicito=True, procesos_=PROXY).ejecutar({"egress": CFG_PASIVA})
+    ids = {h.id: h for h in hs}
+    assert "H6-SALIDAS-VENTANA-LIMPIA" not in ids
+    nota = ids["H6-SALIDAS-PROCESO-NO-ASOCIADO"]
+    assert (nota.severidad, nota.estado) == (Severidad.INFO, "sin_concluir")
+    assert "docker-proxy" in nota.evidencia and "proxy inverso" in nota.evidencia
+    assert "egress.pids" in nota.recomendacion and "egress.process_names" in nota.recomendacion
+    resumen = ids["H6-SALIDAS-RESUMEN"]
+    assert "ninguno de los comprobados" in resumen.evidencia and "canales sin comprobar" in resumen.evidencia
+    assert "ninguno ·" not in resumen.evidencia and resumen.detalle["limites"] is None
+    canales = {t["canal"]: t["estado"] for t in resumen.detalle["canales"]}
+    for canal in h6.CANALES_DEL_PROCESO["vllm"]:
+        assert canales[canal] == "sin comprobar"
+
+
+def test_solo_http_el_nombre_del_ejecutable_va_sin_ruta_ni_argumentos():
+    ruta = lambda: {10: (1, r"C:\Archivos\nginx\nginx.exe --secreto")}
+    (nota,) = [h for h in modulo(solo_http(), explicito=True, procesos_=ruta).ejecutar({"egress": CFG_PASIVA})
+               if h.id == "H6-SALIDAS-PROCESO-NO-ASOCIADO"]
+    assert "(nginx.exe)" in nota.evidencia and "Archivos" not in nota.evidencia and "secreto" not in nota.evidencia
+
+
+@pytest.mark.parametrize("declarado", [{"pids": [10]}, {"process_names": ["docker-proxy"]}])
+def test_solo_http_con_servidor_declarado_la_ventana_limpia_vale(declarado):
+    hs = modulo(solo_http(), explicito=True, procesos_=PROXY).ejecutar({"egress": {**CFG_PASIVA, **declarado}})
+    ids = {h.id: h for h in hs}
+    assert "H6-SALIDAS-VENTANA-LIMPIA" in ids and "H6-SALIDAS-PROCESO-NO-ASOCIADO" not in ids
+    canales = {t["canal"]: t["estado"] for t in ids["H6-SALIDAS-RESUMEN"].detalle["canales"]}
+    assert all(canales[c] == "sin comprobar" for c in h6.CANALES_DEL_PROCESO["vllm"])     # sigue sin línea de órdenes
+
+
+def test_solo_http_con_conexion_saliente_se_informa_como_siempre():
+    m = modulo(solo_http(), explicito=True, procesos_=PROXY,
+               sockets=lambda p: ([ESCUCHA, fila(estado="SYN_SENT")], False))
+    ids = {h.id: h for h in m.ejecutar({"egress": CFG_PASIVA})}
+    assert ids["H6-SALIDAS-CONEXION-1"].severidad == Severidad.ALTA
+    assert "H6-SALIDAS-PROCESO-NO-ASOCIADO" not in ids and "H6-SALIDAS-VENTANA-LIMPIA" not in ids
+
+
+def test_asociado_a_su_proceso_en_linux_sigue_igual():
+    ids = {h.id: h for h in modulo(servidor("llama.cpp", pid=10), explicito=True).ejecutar({"egress": CFG_PASIVA})}
+    assert "H6-SALIDAS-VENTANA-LIMPIA" in ids and "H6-SALIDAS-PROCESO-NO-ASOCIADO" not in ids
+    resumen = ids["H6-SALIDAS-RESUMEN"]
+    assert "sin comprobar" not in resumen.evidencia and "canales abiertos: ninguno" in resumen.evidencia
+    assert resumen.detalle["limites"] and all(t["estado"] != "sin comprobar" for t in resumen.detalle["canales"])
+
+
+def test_solo_http_con_canario_se_envia_pero_el_resultado_limpio_no_concluye(ventanas_cortas):
+    canarios = []
+    with servidor_chat(None, canarios) as falso:
+        s = solo_http(puerto=falso.puerto)
+        hs = modulo(s, activos=True, procesos_=PROXY).ejecutar({"egress": ventanas_cortas})
+    ids = {h.id for h in hs}
+    assert len(canarios) == 3
+    assert "H6-SALIDAS-PROCESO-NO-ASOCIADO" in ids and "H6-SALIDAS-VENTANA-LIMPIA" not in ids
+
+
+def test_solo_http_no_lee_el_entorno_del_proceso_del_puerto(monkeypatch):
+    """Antes del arreglo se leía el entorno del PID del puerto (docker-proxy, nginx) como si fuera el del servidor: en
+    Linux como root, la telemetría salía «confirmada» o «cerrada» y el proxy del reenviador, atribuido al servidor."""
+    leidos = []
+    monkeypatch.setattr(procesos, "entorno_legible", lambda pid: True)
+    monkeypatch.setattr(procesos, "leer_entorno", lambda pid, v: leidos.append(pid) or {"HTTPS_PROXY": True})
+    hs, tabla = canales(solo_http())
+    estados = {t["canal"]: t["estado"] for t in tabla}
+    assert leidos == [] and "H6-SALIDAS-CANAL-PROXY" not in hs and estados["PROXY"] == "sin comprobar"
+    telemetria = hs["H6-SALIDAS-CANAL-TELEMETRIA"]
+    assert telemetria.estado == "sin_concluir" and "no asoció" in telemetria.evidencia and estados["TELEMETRIA"] == "sin comprobar"
+    hs, _ = canales(servidor("vllm", pid=10))                  # asociado a su proceso: sí se lee
+    assert leidos == [10] and "H6-SALIDAS-CANAL-PROXY" in hs and hs["H6-SALIDAS-CANAL-TELEMETRIA"].estado == "confirmado"
+
+
+def test_solo_http_la_seccion_del_informe_no_dice_que_no_salio_nada():
+    hs = modulo(solo_http(), explicito=True, procesos_=PROXY).ejecutar({"egress": CFG_PASIVA})
+    informe = Informe({"name": "t", "authorization": {"authorized_by": "x", "scope": "y", "date": "z"}})
+    informe.anadir(hs)
+    md = informe.to_markdown()
+    assert "## Salidas de datos a la red (H6)" in md and "que puede no ser el servidor" in md
+    assert "Sin salidas del árbol" not in md and "No prueba que nunca salga nada" not in md
+    nota = next(h for h in hs if h.id == "H6-SALIDAS-PROCESO-NO-ASOCIADO")
+    assert "wslrelay.exe" in nota.evidencia and "dentro de WSL o del contenedor" in nota.recomendacion
+    asociado = modulo(servidor("llama.cpp", pid=10), explicito=True).ejecutar({"egress": CFG_PASIVA})
+    assert "puede no ser el servidor" not in next(h for h in asociado if h.id == "H6-SALIDAS-RESUMEN").evidencia
+
+
+def test_sin_permiso_la_ventana_no_cuenta_como_limpia():
+    """Antes del arreglo, con los descriptores del árbol ilegibles (otro usuario, sin root) no se atribuía ninguna
+    conexión y salía VENTANA-LIMPIA junto a SIN-PERMISO."""
+    m = modulo(servidor("llama.cpp", pid=10), explicito=True, sockets=lambda p: ([], True))
+    ids = {h.id: h for h in m.ejecutar({"egress": CFG_PASIVA})}
+    assert "H6-SALIDAS-VENTANA-LIMPIA" not in ids and ids["H6-SALIDAS-RESUMEN"].detalle["limites"] is None
+    assert ids["H6-SALIDAS-SIN-PERMISO"].estado == "sin_concluir" and "no cuenta como limpia" in ids["H6-SALIDAS-SIN-PERMISO"].evidencia
 
 
 def test_registro_en_el_cli():

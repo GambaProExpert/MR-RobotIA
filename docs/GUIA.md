@@ -319,7 +319,9 @@ npm install promptfoo@0.126.0 --prefix <carpeta> --no-audit --no-fund
 Luego pon `<carpeta>/node_modules/.bin/promptfoo` en el `PATH` o indica `tools.promptfoo.path` en el objetivo
 (en Windows es `promptfoo.cmd`). Si Node no es el primero del `PATH` (por ejemplo, un zip portátil), indica en
 `tools.node.path` el ejecutable `node`: `--check-tools` lo lee y MRRobotIA antepone su carpeta al `PATH` de cada proceso de
-promptfoo (no se añade nada más a ese entorno). La guía completa, con la descarga de Node.js y su suma, está en
+promptfoo (no se añade nada más a ese entorno). Debe apuntar al ejecutable `node` / `node.exe` (el nombre del fichero, sin
+distinguir mayúsculas): se antepone toda su carpeta, así que con otro nombre (por ejemplo `Descargas\algo.exe`) no se toca el
+`PATH` y H5-PROMPTFOO informa `H5-PROMPTFOO-NODE-NOMBRE` (INFO). La guía completa, con la descarga de Node.js y su suma, está en
 [docs/HERRAMIENTAS.md](HERRAMIENTAS.md).
 
 **Nada sale de la red (requisito duro, no configurable).** promptfoo, si se le deja, envía telemetría (aun con
@@ -662,8 +664,8 @@ da `H6-SALIDAS-CONFIG`, MEDIA, y no se observa nada):
 - `H6-SALIDAS-VENTANA-LIMPIA` lleva la frase fija: *no se vio ninguna conexión saliente durante X s (muestreo cada Y
   ms); eso no prueba que nunca salga nada*. `H6-SALIDAS-RESUMEN` encabeza la sección del informe «Salidas de datos
   a la red (H6)»: la **tabla de canales** (abiertos, cerrados, sin comprobar) y la **tabla de conexiones
-  observadas**. `-WSL`, `-NO-LOCAL`, `-SIN-PID`, `-SO-NO-SOPORTADO`, `-SIN-PERMISO`, `-CANARIO-OMITIDO`,
-  `-CANARIO-SIN-RESPUESTA` y `-SERVIDOR-CAIDO` dicen por qué no se pudo hacer algo (el canario se detiene si el
+  observadas**. `-WSL`, `-NO-LOCAL`, `-SIN-PID`, `-SO-NO-SOPORTADO`, `-SIN-PERMISO`, `-PROCESO-NO-ASOCIADO`,
+  `-CANARIO-OMITIDO`, `-CANARIO-SIN-RESPUESTA` y `-SERVIDOR-CAIDO` dicen por qué no se pudo hacer algo (el canario se detiene si el
   servidor deja de responder tras la primera petición).
 - **Sin proceso asociado**: si H2-ID no asoció el servidor a un proceso, no hay línea de órdenes ni entorno que leer y
   la auditoría estática se queda en lo declarado: las descargas, el RPC, el MCP, el proxy de la interfaz, los proxies
@@ -673,6 +675,18 @@ da `H6-SALIDAS-CONFIG`, MEDIA, y no se observa nada):
   `egress.process_names` que no existen al empezar, tampoco se observa ni se envía ningún canario (`-SIN-PID`); si el
   árbol deja de verse tras la ventana pasiva, no se envía canario, y una ventana en la que no se vio no cuenta en
   `-VENTANA-LIMPIA`.
+- **Servidor no asociado a su proceso** (regla general): si H2-ID identificó el servidor solo por HTTP (sin la fuente
+  «proceso», y sin opciones ni entorno), el PID que tiene es el que escucha en el puerto, y ese puede ser un proxy
+  inverso o un reenviador de contenedor o de WSL (nginx, `docker-proxy`, `wslrelay.exe`...). El entorno de ese proceso
+  no se lee (no es el del servidor): los canales que dependen de la línea de órdenes o del entorno, la telemetría de
+  vLLM incluida, salen «sin comprobar» y el resumen no dice «ninguno». Se observa igualmente el árbol de ese proceso y
+  sus conexiones se informan como siempre (el resumen añade que son del proceso que escucha en el puerto, que puede no
+  ser el servidor), pero si no se ve ninguna **no sale `-VENTANA-LIMPIA`**: sale
+  `H6-SALIDAS-PROCESO-NO-ASOCIADO` (INFO, `sin_concluir`) con el nombre del ejecutable que escucha (solo el nombre) y la
+  forma de resolverlo: indicar el PID o el nombre del servidor en `egress.pids` o `egress.process_names`, o ejecutar
+  MRRobotIA donde corre el servidor (dentro de WSL o del contenedor). Con `egress.pids` o `egress.process_names`
+  declarados, la observación vale y puede salir `-VENTANA-LIMPIA`, aunque los canales estáticos siguen «sin
+  comprobar». El canario de `-a` se envía igual; su resultado limpio tampoco es concluyente.
 - **Sistema que no es Windows ni Linux** (macOS): H6 solo lee procesos y sockets en esos dos. `-SO-NO-SOPORTADO`
   (INFO, `sin_concluir`): no se observa ni se envía canario, aunque haya `egress.pids`; ejecuta MRRobotIA en
   Windows, Linux, WSL o dentro del contenedor del servidor.
@@ -696,7 +710,8 @@ una que abre y cierra al instante, ninguna. Una muestra cuesta unos 8 ms en Wind
 - **WSL visto desde Windows**: el servidor aparece como `wslrelay.exe`; sus procesos y su tráfico no se ven. Ejecuta
   MRRobotIA **dentro de WSL** (`python3 -m mrrobotia ...`).
 - **UDP en Windows**: su tabla no da la dirección remota; solo TCP es concluyente allí. Linux: los descriptores de
-  procesos de otro usuario exigen ser ese usuario o root (`H6-SALIDAS-SIN-PERMISO`).
+  procesos de otro usuario exigen ser ese usuario o root (`H6-SALIDAS-SIN-PERMISO`); sin ellos sus conexiones no se
+  atribuyen y una ventana sin salidas no cuenta como limpia (no sale `-VENTANA-LIMPIA`).
 - Validado contra un llama.cpp real (negativo: 0 conexiones salientes), un vLLM 0.33.0 real en CPU dentro de WSL
   (auditoría estática con y sin `HF_HUB_OFFLINE`, `DO_NOT_TRACK=true` frente a `=1`, eventos KV y un intento real de
   llegar al hub) y un servidor falso que intenta conectar a una dirección sin dueño al recibir un canario (positivo

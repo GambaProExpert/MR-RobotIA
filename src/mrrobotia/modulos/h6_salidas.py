@@ -22,8 +22,11 @@ servidor dentro de WSL no se ve desde Windows (hay que ejecutar MRRobotIA dentro
 otro proceso no se lee y la tabla UDP no da la dirección remota. Solo Windows y Linux leen procesos y sockets: en otro
 sistema no se observa ni se envía canario (`H6-SALIDAS-SO-NO-SOPORTADO`), y si H2-ID no asoció el servidor a un proceso
 los canales que dependen de su línea de órdenes o su entorno salen «sin comprobar» (aunque egress.pids permita observarlo).
-Una ventana en la que no se vio el árbol no cuenta como limpia, y si el árbol deja de verse tras la ventana pasiva no se
-envía canario.
+Si el servidor se identificó solo por red, el proceso que escucha en el puerto puede ser un proxy (nginx, docker-proxy,
+wslrelay.exe): no se lee su entorno y, sin egress.pids ni egress.process_names, una ventana sin conexiones no es limpia
+(`H6-SALIDAS-PROCESO-NO-ASOCIADO`). Una ventana en la que no se vio el árbol, o en la que no se pudieron leer los
+descriptores de alguno de sus procesos (`H6-SALIDAS-SIN-PERMISO`), no cuenta como limpia, y si el árbol deja de verse tras
+la ventana pasiva no se envía canario.
 
 PRIVACIDAD: el canario nunca se imprime ni se guarda; las URL de proxy y de MCP no se conservan (solo presencia).
 """
@@ -438,12 +441,16 @@ def hallazgos_desde_observacion(pasiva, activa, envios, meta):
     if (pasiva is not None and pasiva.sin_permiso) or (activa is not None and activa.sin_permiso):
         hallazgos.append(Hallazgo(
             MODULO, "H6-SALIDAS-SIN-PERMISO", "No se pudieron leer los descriptores de algún proceso del servidor",
-            Severidad.INFO, "sin_concluir", "algún /proc/<pid>/fd del árbol no es legible (otro usuario o contenedor)",
+            Severidad.INFO, "sin_concluir", "algún /proc/<pid>/fd del árbol no es legible (otro usuario o contenedor): sus "
+            "conexiones no se atribuyen y una ventana sin salidas no cuenta como limpia",
             "Ejecuta MRRobotIA con el usuario del servidor o con root: sin eso, sus conexiones no se atribuyen.",
             REFS_SALIDA))
     return hallazgos, filas_informe, hay_salidas
 
 
+FRASE_NO_ASOCIADO = ("el servidor se identificó solo por red y no se asoció a su proceso: el que escucha en el puerto "
+                     "puede ser un proxy inverso o un reenviador de contenedor o de WSL (nginx, docker-proxy, "
+                     "wslrelay.exe...) y entonces las conexiones del servidor no se verían")
 SUFIJO_ESTATICA = ("; la auditoría estática se queda en lo declarado y los canales que dependen del proceso (descargas, "
                    "RPC, MCP, trazas, eventos KV, proxies) figuran «sin comprobar» si no se leyó su línea de órdenes ni "
                    "su entorno")
@@ -478,9 +485,10 @@ def _es_host_local(host):
 
 def entorno_de(servidor):
     """(entorno, legible): el que dejó H2-ID más las variables propias de H6, leídas del proceso. Los valores no
-    secretos se usan solo aquí: nunca llegan al informe."""
+    secretos se usan solo aquí: nunca llegan al informe. Si el servidor no está asociado a su proceso (`no_asociado`),
+    su PID es el del que escucha en el puerto (quizá un proxy): su entorno no es el del servidor y no se lee."""
     env = dict(servidor.entorno)
-    if servidor.pid is not None:
+    if servidor.pid is not None and not no_asociado(servidor):
         env.update(procesos.leer_entorno(servidor.pid, VARIABLES_H6))
         legible = bool(env) or procesos.entorno_legible(servidor.pid)
     else:
@@ -526,7 +534,7 @@ CANALES_DEL_PROCESO = {
     "llama.cpp": ("DESCARGA", "RPC", "MCP", "PROXY-UI", "PROXY"),
     "vllm": ("HUB", "CARGA-REMOTA", "TRAZAS", "KV-EVENTOS", "KV-TRANSFER", "MCP", "PROXY"),
 }
-MOTIVO_SIN_PROCESO = ("H2-ID no asoció el servidor a ningún proceso (egress.pids y egress.process_names solo sirven para "
+MOTIVO_SIN_PROCESO = ("H2-ID no asoció el servidor a un proceso legible (egress.pids y egress.process_names solo sirven para "
                       "observar): sin su línea de órdenes ni su entorno no se puede saber si este canal está abierto")
 
 
@@ -535,6 +543,15 @@ def sin_proceso_legible(servidor):
     opciones ni variables (macOS, WSL, un contenedor visto desde Windows, un servidor solo declarado). Con
     egress.pids o egress.process_names también: esos procesos se observan, pero su línea de órdenes no se analiza."""
     return servidor.pid is None and not servidor.opciones and not servidor.entorno
+
+
+def no_asociado(servidor):
+    """True si el servidor no está asociado a un proceso legible: H2-ID no dejó ni opciones ni entorno y, o no hay PID,
+    o el servidor se identificó solo por red (sin la fuente «proceso»: el PID es el que escucha en el puerto, que
+    puede ser un proxy inverso o un reenviador de contenedor como nginx o docker-proxy). Incluye `sin_proceso_legible`.
+    Un servidor con fuente «proceso» y PID se da por asociado: su línea de órdenes se leyó al identificarlo."""
+    return sin_proceso_legible(servidor) or (
+        not servidor.opciones and not servidor.entorno and "proceso" not in servidor.fuentes)
 
 
 def _canal_telemetria_vllm(c, s, env, legible, cfg, raiz):
@@ -558,9 +575,11 @@ def _canal_telemetria_vllm(c, s, env, legible, cfg, raiz):
                   "Define VLLM_NO_USAGE_STATS=1 o DO_NOT_TRACK=1 si no quieres que salgan datos del equipo.",
                   estado="informativo" if cpu else "confirmado")
     else:
-        c.abierto("TELEMETRIA", "Telemetría de vLLM sin comprobar", Severidad.BAJA,
+        motivo = ("H2-ID no asoció el servidor a un proceso legible (no se leyó su entorno)" if no_asociado(s) else
                   "el entorno del proceso no es legible (en Windows no se expone a otros procesos; en Linux, solo al "
-                  "propietario o a root): no se puede saber si la exclusión está puesta",
+                  "propietario o a root)")
+        c.abierto("TELEMETRIA", "Telemetría de vLLM sin comprobar", Severidad.BAJA,
+                  motivo + ": no se puede saber si la exclusión está puesta",
                   "Comprueba que VLLM_NO_USAGE_STATS=1 o DO_NOT_TRACK=1 estén definidas si no quieres que salgan datos.",
                   estado="sin_concluir")
 
@@ -699,7 +718,7 @@ def auditar_canales(servidor, cfg, expuesto):
         _canales_llamacpp(c, servidor, env, legible, expuesto)
         c.cerrado("TELEMETRIA", "llama.cpp no envía telemetría (comprobado en su código y su ayuda)")
     _canal_proxy(c, env)
-    if sin_proceso_legible(servidor):
+    if no_asociado(servidor):
         vistos = {t["canal"] for t in c.tabla}
         for canal in CANALES_DEL_PROCESO.get(servidor.tipo, ()):
             if canal not in vistos:
@@ -861,6 +880,8 @@ class H6Salidas(Modulo):
             self._resumen(h, s, cfg, tabla, [], None, None, [], expuesto)
             return
         observar_pasiva = cfg["passive_window"] > 0 and (self.activos_ok or self.pedido_explicito)
+        # Servidor solo visto por red y sin PID/nombres declarados: el proceso observado puede no ser el servidor.
+        no_concluyente = no_asociado(s) and not cfg["pids"] and not cfg["process_names"]
         pasiva = activa = None
         envios, ok = [], 0
         raices = ([s.pid] if s.pid else []) + list(s.pids_hijos) + cfg["pids"]
@@ -902,7 +923,7 @@ class H6Salidas(Modulo):
                               + ": la ventana con canario exige -a con allow_active; la ventana pasiva, -a o pedir "
                               "el escaneo con -s egress",
                               "Repite con -a y allow_active=true para observar las conexiones con tráfico de canario."))
-        self._resumen(h, s, cfg, tabla, envios, pasiva, activa, [], expuesto, ok)
+        self._resumen(h, s, cfg, tabla, envios, pasiva, activa, [], expuesto, ok, no_concluyente)
 
     def _arbol_visible(self, raices, nombres):
         """¿Se ve ahora al menos un proceso del árbol? Lo mismo que usa `observar`; nunca lanza."""
@@ -960,7 +981,19 @@ class H6Salidas(Modulo):
         return resultado.get("obs"), envios, ok, extra
 
     # ------------------------------------------------------------------------------------------ síntesis
-    def _resumen(self, h, s, cfg, tabla, envios, pasiva, activa, _, expuesto, ok=0):
+    def _nombre_ejecutable(self, s, observadas):
+        """Nombre (sin ruta ni argumentos) del proceso que escucha en el puerto del servidor; nunca lanza."""
+        try:
+            nombre = next((o.pids[s.pid] for o in observadas if s.pid in o.pids), None)
+            if nombre is None:
+                nombre = (self._leer_procesos or procesos.tabla_pid_ppid)().get(s.pid, (None, None))[1]
+            partes = re.split(r"[\\/]", str(nombre or "").strip())[-1].split()
+            nombre = partes[0] if partes else ""
+        except Exception:
+            nombre = ""
+        return nombre or "desconocido"
+
+    def _resumen(self, h, s, cfg, tabla, envios, pasiva, activa, _, expuesto, ok=0, no_concluyente=False):
         observadas = [o for o in (pasiva, activa) if o is not None]
         conexiones = []
         hay_salidas = False
@@ -984,7 +1017,18 @@ class H6Salidas(Modulo):
                               f"el árbol del servidor no se vio en la ventana {', '.join(perdidas)}: lo que hiciera entonces "
                               "no se ha observado y esa ventana no cuenta como limpia",
                               "Comprueba que el servidor sigue arrancado (un reinicio cambia su PID) y repite."))
-        if observadas and not hay_salidas and not sin_arbol:
+        # Sin poder leer los descriptores de algún proceso del árbol, sus conexiones no se atribuyen: no es limpia.
+        ciega = any(o.sin_permiso for o in observadas)
+        if observadas and not hay_salidas and not sin_arbol and no_concluyente:
+            h.append(Hallazgo(
+                MODULO, "H6-SALIDAS-PROCESO-NO-ASOCIADO", "No se puede afirmar que el servidor no saque datos",
+                Severidad.INFO, "sin_concluir",
+                f"en la ventana no salió ninguna conexión del proceso que escucha en el puerto "
+                f"({self._nombre_ejecutable(s, observadas)}), pero {FRASE_NO_ASOCIADO}; por eso la ventana no cuenta "
+                "como limpia",
+                "Indica el PID o el nombre del servidor en egress.pids o egress.process_names, o ejecuta MRRobotIA donde "
+                "corre el servidor (dentro de WSL o del contenedor).", REFS_SALIDA))
+        elif observadas and not hay_salidas and not sin_arbol and not ciega:
             h.append(Hallazgo(MODULO, "H6-SALIDAS-VENTANA-LIMPIA", "Sin salidas durante la observación", Severidad.INFO,
                               "informativo", frase_ventana_limpia(total_s, cfg["interval_ms"]), "", REFS_SALIDA))
         muestras = sum(o.muestras for o in observadas)
@@ -999,11 +1043,14 @@ class H6Salidas(Modulo):
         cabecera = (f"H6 · {s.tipo} PID {s.pid if s.pid is not None else '?'} · árbol {len(pids)} proceso(s) · "
                     f"pasiva {pasiva.segundos if pasiva else 0:g} s · activa {activa.segundos if activa else 0:g} s · "
                     f"{len(envios)} canario(s) ({ok} OK) · {muestras} muestra(s) ({coste} ms/muestra) · salidas: "
-                    f"{publicas} públicas, {privadas} privadas · canales abiertos: "
+                    f"{publicas} públicas, {privadas} privadas"
+                    + (" (del proceso que escucha en el puerto, que puede no ser el servidor)"
+                       if observadas and no_concluyente else "")
+                    + " · canales abiertos: "
                     f"{', '.join(abiertos) or ('ninguno de los comprobados' if sin_comprobar else 'ninguno')}"
                     + (f" · canales sin comprobar: {', '.join(sin_comprobar)}" if sin_comprobar else ""))
         limites = None
-        if observadas and not hay_salidas and not sin_arbol:
+        if observadas and not hay_salidas and not sin_arbol and not no_concluyente and not ciega:
             limites = frase_ventana_limpia(total_s, cfg["interval_ms"])
         h.append(Hallazgo(MODULO, "H6-SALIDAS-RESUMEN", "Resumen de las salidas de datos", Severidad.INFO, "informativo",
                           cabecera, "", REFS_SALIDA,
