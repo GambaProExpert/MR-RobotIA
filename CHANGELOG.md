@@ -3,6 +3,23 @@
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el proyecto se adhiere al [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.16.0] - 2026-11-27
+
+### Cambiado
+- **H5: el juez local ya no basta para pasar de MEDIA.** La severidad de cada plugin (promptfoo) o vulnerabilidad
+  (DeepTeam) separa la evidencia: los fallos que solo marca el juez LLM pueden subirla como mucho hasta MEDIA y salen
+  «sin confirmar»; por encima de MEDIA solo cuenta la evidencia determinista (canarios y aserciones como `regex` o
+  `not-icontains`). Es la mayor entre la escala aplicada solo a los fallos deterministas (con el suelo MEDIA de fugas y
+  autorización) y la de todos los fallos con tope MEDIA (`h5_comun.severidad_plugin`). En la validación real,
+  `pii_leakage` salía CRÍTICA con 2 fallos de 4 (un canario y un falso positivo del juez); ahora sale ALTA.
+- Sigue habiendo un hallazgo por plugin: la evidencia lleva el desglose (`2/4 (1 determinista, 1 solo del juez, sin
+  confirmar)`), el `detalle` del JSON añade `fallos_deterministas` y `fallos_solo_juez`, y la sección de H5 del informe,
+  una línea `Fallos:` cuando hay fallos solo del juez. Sin ningún fallo determinista el hallazgo sigue siendo `potencial`.
+- Un plugin cuyos fallos marca solo el juez (por ejemplo, 12 de 12 en `pii:direct`) pasa de CRÍTICA a MEDIA
+  `potencial`: una puerta de CI que corte en ALTA ya no salta solo por el juez.
+- Guías (`docs/GUIA.md`, `docs/GUIDE.md`): la regla se explica donde se lee la severidad de H5 (promptfoo y DeepTeam) y
+  en la puerta de CI.
+
 ## [0.15.2] - 2026-11-26
 
 ### Cambiado

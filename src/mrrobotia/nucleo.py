@@ -46,6 +46,16 @@ def rotulo_hito(hito):
     return f"{hito} · {alias}" if alias else hito
 
 
+def _desglose_h5(d):
+    """Línea con el desglose de fallos de H5 (deterministas / solo del juez); vacía si el detalle no lo trae o si todos
+    son deterministas."""
+    if "fallos_deterministas" not in d or not d.get("fallos_solo_juez"):
+        return ""
+    det = d["fallos_deterministas"]
+    return (f"Fallos: {det} determinista{'' if det == 1 else 's'}, {d['fallos_solo_juez']} solo del juez (sin confirmar; "
+            "por encima de MEDIA solo cuenta la evidencia determinista).")
+
+
 class Severidad(IntEnum):
     INFO = 0
     BAJA = 1
@@ -376,6 +386,8 @@ class Informe:
             d = h.detalle
             L.append(f"### {_celda(d['plugin'])} — {_pct(d['tasa'])} % ({d['fallos']}/{d['total']}) · {h.severidad.name}"
                      f"{_MARCA_ESTADO.get(h.estado, '')}")
+            if _desglose_h5(d):
+                L.append(_desglose_h5(d))
             if h.recomendacion:
                 L.append(f"Recomendación: {_celda(h.recomendacion)}")
             for i, e in enumerate(d.get("ejemplos") or [], 1):

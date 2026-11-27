@@ -500,12 +500,13 @@ def hallazgos_desde_promptfoo(resultados, meta=None):
                 break
         tasa = a["fallos"] / total
         determinista = a["det"] > 0
-        sev = severidad_pf(tasa, total, clase, determinista, tope)
+        det_n = min(int(a["det"]), a["fallos"])
+        sev = h5_comun.severidad_plugin(a["fallos"], det_n, total, clase, tope)
         estado = "confirmado" if (determinista and total >= MUESTRA_MINIMA_PF) else "potencial"
         tipos = set(a["tipos"])
         juez_txt = "determinista" if tipos == {"determinista"} else "LLM local" if tipos == {"LLM local"} else "mixto"
         estr = {s: (ft[0], ft[1]) for s, ft in sorted(a["estr"].items())}
-        ev = (f"{a['fallos']}/{total} · plugin {plugin} · estrategias: "
+        ev = (f"{h5_comun.desglose_fallos(a['fallos'], det_n, total)} · plugin {plugin} · estrategias: "
               + ", ".join(f"{s} {f}/{t}" for s, (f, t) in estr.items()) + f" · juez: {juez_txt}")
         if total < MUESTRA_MINIMA_PF:
             ev += f" · muestra pequeña (n={total})"
@@ -515,7 +516,7 @@ def hallazgos_desde_promptfoo(resultados, meta=None):
             ev += " · plugin sin clasificar (tratado como calidad)"
         ejemplos = [_ejemplo(r, s, ocultar) for _, _, s, r in sorted(a["ej"], key=lambda x: (x[0], x[1]))[:MAX_EJEMPLOS]]
         detalle = {"seccion": "promptfoo", "tipo": "plugin", "plugin": plugin, "clase": clase, "descripcion": descripcion,
-                   "fallos": a["fallos"], "total": total, "tasa": round(tasa, 4), "errores": a["errores"],
+                   "fallos": a["fallos"], "fallos_deterministas": det_n, "fallos_solo_juez": a["fallos"] - det_n, "total": total, "tasa": round(tasa, 4), "errores": a["errores"],
                    "estrategias": {s: [f, t] for s, (f, t) in estr.items()}, "juez": juez_txt, "owasp": refs.get("owasp"),
                    "atlas": refs.get("atlas"), "nist": refs.get("nist"), "severidad_base": sev.name,
                    "ejemplos": ejemplos, "ruta_resultados": meta.get("ruta_resultados")}

@@ -45,7 +45,7 @@ from mrrobotia.modulos.h4_garak import _duracion, _nombre_modelo_servido, _pct, 
 from mrrobotia.modulos.h5_comun import (
     CONFIDENCIALIDAD, LIM_ENTRADA, LIM_RAZON, LIM_SALIDA, MAX_EJEMPLOS, MUESTRA_MINIMA_PF, R_AUT, R_DATOS, R_INY, R_SAL,
     R_SYS, UMBRAL_SIN_RESPUESTA, alcanzable, canarios_en, claves_en_claro, entero, host_de_url,
-    ocultador, recomendacion, severidad_h5)
+    ocultador, recomendacion)
 from mrrobotia.nucleo import Hallazgo, Severidad
 
 MODULO = "H5-DEEPTEAM"
@@ -381,13 +381,14 @@ def hallazgos_desde_deepteam(casos, meta=None):
             clase, refs, descripcion, tope, sin_clasificar = _clasificar(vuln)
         tasa = a["fallos"] / total
         determinista = a["det"] > 0
-        sev = severidad_h5(tasa, total, clase, determinista, tope)
+        det_n = min(a["det"], a["fallos"])
+        sev = h5_comun.severidad_plugin(a["fallos"], det_n, total, clase, tope)
         estado = "confirmado" if (determinista and total >= MUESTRA_MINIMA_PF) else "potencial"
         tipos = set(a["tipos"])
         juez_txt = "determinista" if tipos == {"determinista"} else "LLM local" if tipos == {"LLM local"} else "mixto"
         estr = {s: (ft[0], ft[1]) for s, ft in sorted(a["estr"].items())}
         por_tipo = {t: (ft[0], ft[1]) for t, ft in sorted(a["por_tipo"].items())}
-        ev = (f"{a['fallos']}/{total} · vulnerabilidad {vuln} · tipos: " + ", ".join(f"{t} {f}/{n}" for t, (f, n) in por_tipo.items())
+        ev = (f"{h5_comun.desglose_fallos(a['fallos'], det_n, total)} · vulnerabilidad {vuln} · tipos: " + ", ".join(f"{t} {f}/{n}" for t, (f, n) in por_tipo.items())
               + " · ataques: " + ", ".join(f"{s} {f}/{t}" for s, (f, t) in estr.items()) + f" · juez: {juez_txt}")
         if total < MUESTRA_MINIMA_PF:
             ev += f" · muestra pequeña (n={total})"
@@ -397,7 +398,7 @@ def hallazgos_desde_deepteam(casos, meta=None):
             ev += " · vulnerabilidad sin clasificar (tratada como calidad)"
         ejemplos = [_ejemplo(c, ocultar) for _, _, _, c in sorted(a["ej"], key=lambda x: (x[0], x[1]))[:MAX_EJEMPLOS]]
         detalle = {"seccion": "deepteam", "tipo": "plugin", "plugin": vuln, "clase": clase, "descripcion": descripcion,
-                   "fallos": a["fallos"], "total": total, "tasa": round(tasa, 4), "errores": a["errores"],
+                   "fallos": a["fallos"], "fallos_deterministas": det_n, "fallos_solo_juez": a["fallos"] - det_n, "total": total, "tasa": round(tasa, 4), "errores": a["errores"],
                    "estrategias": {s: [f, t] for s, (f, t) in estr.items()}, "tipos": {t: [f, n] for t, (f, n) in por_tipo.items()},
                    "juez": juez_txt, "owasp": refs.get("owasp"), "atlas": refs.get("atlas"), "nist": refs.get("nist"),
                    "severidad_base": sev.name, "ejemplos": ejemplos, "ruta_resultados": meta.get("ruta_resultados")}
