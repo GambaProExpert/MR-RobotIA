@@ -306,10 +306,12 @@ def filas_tabla_tcp_todas(datos, familia):
     return filas
 
 
-def sockets_windows():
-    """Todas las conexiones TCP del sistema con su PID (API de Windows, sin PowerShell ni elevación). La tabla
-    UDP de Windows no da la dirección remota: no sirve para H6 y no se lee. [] si la API no responde."""
-    filas = []
+def leer_sockets_windows():
+    """(filas, fallo): las conexiones TCP del sistema con su PID (API de Windows, sin PowerShell ni elevación) y si
+    la lectura falló (la API no existe, lanzó o devolvió un error en alguna de las dos familias). Con `fallo`, las
+    filas pueden ser [] o parciales: «sin filas» no es entonces «sin conexiones». La tabla UDP de Windows no da la
+    dirección remota: no sirve para H6 y no se lee."""
+    filas, fallo = [], False
     try:
         consulta = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
         for familia in (socket.AF_INET, socket.AF_INET6):
@@ -319,9 +321,17 @@ def sockets_windows():
             tamano = ctypes.c_ulong(len(memoria))
             if consulta(memoria, ctypes.byref(tamano), False, familia, _TCP_TABLA_TODAS, 0) == 0:
                 filas += filas_tabla_tcp_todas(memoria.raw, familia)
+            else:
+                fallo = True
     except (AttributeError, OSError, ValueError):
-        return []
-    return filas
+        return [], True
+    return filas, fallo
+
+
+def sockets_windows():
+    """Todas las conexiones TCP del sistema con su PID. [] si la API no responde (usa `leer_sockets_windows` si
+    necesitas distinguir el fallo de «no hay filas»)."""
+    return leer_sockets_windows()[0]
 
 
 def _ip_de_proc_net(hexa):
@@ -357,9 +367,11 @@ def filas_proc_net(texto, proto, inodo_pid):
     return filas
 
 
-def sockets_linux(pids, raiz="/proc"):
-    """(filas, sin_permiso) de la vista de red del primer proceso de `pids` (su espacio de nombres: sirve en un
-    contenedor). Los inodos se resuelven solo en los `fd` de `pids`: si alguno no se puede leer, `sin_permiso`."""
+def leer_sockets_linux(pids, raiz="/proc"):
+    """(filas, sin_permiso, fallo) de la vista de red del primer proceso de `pids` (su espacio de nombres: sirve en
+    un contenedor). Los inodos se resuelven solo en los `fd` de `pids`: si alguno no se puede leer, `sin_permiso`.
+    `fallo`: no se pudo leer `net/tcp` (siempre existe) o una de las tablas que existen dio error; entonces «sin
+    filas» no es «sin conexiones». Que falten `tcp6` o `udp6` (sin IPv6) no es un fallo."""
     inodos, sin_permiso = {}, False
     for pid in sorted(pids):
         try:
@@ -375,14 +387,22 @@ def sockets_linux(pids, raiz="/proc"):
         except OSError:
             continue
     base = f"{raiz}/{min(pids)}/net" if pids else f"{raiz}/net"
-    filas = []
+    filas, leidas, error = [], set(), False
     for proto in ("tcp", "tcp6", "udp", "udp6"):
         try:
             with open(f"{base}/{proto}", encoding="ascii", errors="replace") as f:
                 filas += filas_proc_net(f.read(), proto, inodos)
-        except OSError:
+            leidas.add(proto)
+        except FileNotFoundError:
             continue
-    return filas, sin_permiso
+        except OSError:
+            error = True
+    return filas, sin_permiso, error or "tcp" not in leidas
+
+
+def sockets_linux(pids, raiz="/proc"):
+    """(filas, sin_permiso): `leer_sockets_linux` sin distinguir el fallo de la lectura."""
+    return leer_sockets_linux(pids, raiz)[:2]
 
 
 # ----------------------------------------------------- recogida (red/SO)

@@ -26,7 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from mrrobotia import red
-from mrrobotia.contexto import rotular
+from mrrobotia.contexto import asociado_a_proceso, rotular
 from mrrobotia.modulos.h2_identificacion import destino_declarado
 from mrrobotia.nucleo import Hallazgo, Modulo, Severidad
 from mrrobotia.perfiles import perfil_de
@@ -125,6 +125,19 @@ def _evaluar_owner(info, pid):
                   "Ejecuta el servidor con una cuenta sin privilegios: si se ve comprometido, limita el impacto (A3).")
     return _info("H2-OWNER", "El servidor LLM se ejecuta con una cuenta sin privilegios",
                  f"proceso ({referencia}) con cuenta sin privilegios")
+
+
+def _hallazgo_owner(s):
+    """Propietario del proceso del servidor. Si se identificó solo por la red, el proceso que escucha en el puerto
+    puede ser un proxy o un reenviador (nginx, docker-proxy, wslrelay.exe): su usuario no es el del servidor y no
+    se consulta."""
+    if s.pid is not None and not asociado_a_proceso(s):
+        return _sin_concluir("H2-OWNER", "No se pudo verificar el usuario del proceso del servidor",
+                             "el servidor se identificó solo por la red: el proceso que escucha en el puerto puede ser "
+                             "un proxy inverso o un reenviador, así que su usuario no es el del servidor",
+                             "Comprueba a mano que el servidor no se ejecuta como root/SYSTEM, o ejecuta MRRobotIA "
+                             "en la máquina donde corre el servidor (A3).")
+    return _evaluar_owner(red.owner_proceso(s.pid), s.pid)
 
 
 def _rechazo_cors(respuesta):
@@ -301,7 +314,7 @@ class H2Exposicion(Modulo):
     def _auditar(self, s, esperado, omision, h):
         """Acumula en `h` para conservar lo parcial si algo falla a mitad."""
         h.append(_evaluar_bind(s.enlace, esperado.bind, esperado.proxy, s.escucha))
-        h.append(_evaluar_owner(red.owner_proceso(s.pid), s.pid))
+        h.append(_hallazgo_owner(s))
         if s.puerto is None:
             h.append(_info("H2-SIN-PUERTO", "Servidor sin puerto TCP",
                            "socket UNIX o proceso hijo: solo comprobaciones pasivas"))

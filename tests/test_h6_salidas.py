@@ -24,6 +24,13 @@ VLLM, LLAMA = PERFILES[1], PERFILES[0]
 EXTERNA = "93.184.216.34"      # solo se usa como texto: ninguna prueba conecta a ella
 
 
+@pytest.fixture(autouse=True)
+def _sin_consultar_al_so_el_propietario(monkeypatch):
+    """Hermético: `red.owner_proceso` lanzaría `tasklist` (Windows) o leería /proc de PID inventados. Sin propietario
+    conocido, el HOME del auditor no se usa; las pruebas que lo necesitan lo fijan ellas."""
+    monkeypatch.setattr(red, "owner_proceso", lambda pid, *a, **k: None)
+
+
 def leer(nombre):
     return (FIX / nombre).read_text(encoding="ascii")
 
@@ -399,11 +406,12 @@ def test_telemetria_cerrada_con_1(variable):
     assert next(t for t in tabla if t["canal"] == "TELEMETRIA")["estado"] == "cerrado"
 
 
-def test_telemetria_abierta_baja_y_en_cpu_info():
-    hs, _ = canales(servidor(entorno={"VLLM_LOGGING_LEVEL": "INFO"}))
+def test_telemetria_abierta_baja_y_en_cpu_info(tmp_path):
+    entorno = {"VLLM_LOGGING_LEVEL": "INFO", "HOME": str(tmp_path)}      # con HOME del servidor se consulta do_not_track
+    hs, _ = canales(servidor(entorno=entorno))
     h = hs["H6-SALIDAS-CANAL-TELEMETRIA"]
     assert (h.severidad, h.estado) == (Severidad.BAJA, "confirmado") and "no prompts" in h.evidencia
-    hs, _ = canales(servidor(entorno={"VLLM_LOGGING_LEVEL": "INFO"}, version="0.33.0+cpu"))
+    hs, _ = canales(servidor(entorno=entorno, version="0.33.0+cpu"))
     assert hs["H6-SALIDAS-CANAL-TELEMETRIA"].severidad == Severidad.INFO
 
 
@@ -419,6 +427,7 @@ def test_telemetria_sin_entorno_legible_no_afirma(monkeypatch):
 def test_telemetria_con_entorno_vacio_pero_legible(monkeypatch):
     monkeypatch.setattr(procesos, "entorno_legible", lambda pid: True)
     monkeypatch.setattr(procesos, "leer_entorno", lambda pid, v: {})
+    monkeypatch.setattr(h6, "_mismo_usuario_que_el_auditor", lambda pid: True, raising=False)   # servidor del auditor
     hs, _ = canales(servidor(pid=5))
     assert hs["H6-SALIDAS-CANAL-TELEMETRIA"].estado == "confirmado"
 
@@ -534,7 +543,9 @@ def modulo(s, so="linux", activos=False, explicito=False, procesos_=None, socket
     m.contexto = Contexto(so, servidores=[s])
     m.activos_ok, m.pedido_explicito = activos, explicito
     m._leer_procesos = procesos_ or (lambda: {10: (1, "llama-server")})
-    m._leer_sockets = sockets or (lambda pids: ([ESCUCHA], False))
+    # Por defecto el árbol escucha en el puerto del servidor (sin ese LISTEN la ventana no cuenta como limpia).
+    m._leer_sockets = sockets or (lambda pids: ([fila(local="0.0.0.0", puerto_local=s.puerto, remota="0.0.0.0", puerto=0,
+                                                       estado="LISTEN")], False))
     m._propias_extra = tuple(extra)
     return m
 
@@ -765,6 +776,7 @@ def test_solo_http_no_lee_el_entorno_del_proceso_del_puerto(monkeypatch):
     assert leidos == [] and "H6-SALIDAS-CANAL-PROXY" not in hs and estados["PROXY"] == "sin comprobar"
     telemetria = hs["H6-SALIDAS-CANAL-TELEMETRIA"]
     assert telemetria.estado == "sin_concluir" and "no asoció" in telemetria.evidencia and estados["TELEMETRIA"] == "sin comprobar"
+    monkeypatch.setattr(h6, "_mismo_usuario_que_el_auditor", lambda pid: True, raising=False)   # y es del auditor
     hs, _ = canales(servidor("vllm", pid=10))                  # asociado a su proceso: sí se lee
     assert leidos == [10] and "H6-SALIDAS-CANAL-PROXY" in hs and hs["H6-SALIDAS-CANAL-TELEMETRIA"].estado == "confirmado"
 
@@ -886,3 +898,303 @@ def test_una_ventana_sin_arbol_no_cuenta_como_limpia(ventanas_cortas, monkeypatc
     segundos = float(re.search(r"durante ([\d.]+) s", hs["H6-SALIDAS-VENTANA-LIMPIA"].evidencia).group(1))
     assert segundos < ventanas_cortas["passive_window"] + 1        # solo la pasiva: la activa dura 3 s
     assert hs["H6-SALIDAS-RESUMEN"].detalle["limites"].startswith(f"Sin salidas del árbol del servidor durante {segundos:g} s")
+
+
+# ------------------------------------------------------------------------------------------------ puerto del servidor
+def escucha_en(puerto):
+    return fila(local="0.0.0.0", puerto_local=puerto, remota="0.0.0.0", puerto=0, estado="LISTEN", pid=11)
+
+
+HIJO = lambda: {11: (1, "VLLM::EngineCore")}        # solo el hijo del motor: el servidor de la API no está en el árbol
+
+
+def ids_de(s, cfg=CFG_PASIVA, **kw):
+    return {h.id: h for h in modulo(s, explicito=True, **kw).ejecutar({"egress": cfg})}
+
+
+def test_arbol_sin_listen_en_el_puerto_no_es_limpia():
+    """Antes del arreglo, un árbol que solo era el hijo VLLM::EngineCore (sin el servidor de la API) y sin conexiones
+    daba VENTANA-LIMPIA: «no salió nada» sin haber observado el servidor."""
+    ids = ids_de(servidor("vllm", pid=11), procesos_=HIJO, sockets=lambda p: ([], False))
+    assert "H6-SALIDAS-VENTANA-LIMPIA" not in ids
+    nota = ids["H6-SALIDAS-PUERTO-NO-VISTO"]
+    assert (nota.severidad, nota.estado) == (Severidad.INFO, "sin_concluir")
+    assert "VLLM::EngineCore" in nota.evidencia and "puerto 8000" in nota.evidencia
+    assert "proceso hijo" in nota.evidencia and "contenedor" in nota.evidencia and "tabla de sockets" in nota.evidencia
+    assert "egress.pids" in nota.recomendacion and "egress.process_names" in nota.recomendacion
+    resumen = ids["H6-SALIDAS-RESUMEN"]
+    assert resumen.detalle["limites"] is None and "ninguna ventana vale como limpia" in resumen.evidencia
+
+
+def test_puerto_no_visto_nombra_solo_el_ejecutable():
+    ruta = lambda: {11: (1, r"C:\Archivos\py\python.exe --api-key=secreto")}
+    nota = ids_de(servidor("vllm", pid=11), procesos_=ruta, sockets=lambda p: ([], False))["H6-SALIDAS-PUERTO-NO-VISTO"]
+    assert "(python.exe)" in nota.evidencia and "Archivos" not in nota.evidencia and "secreto" not in nota.evidencia
+
+
+def test_arbol_con_listen_en_el_puerto_es_limpia():
+    ids = ids_de(servidor("vllm", pid=11), procesos_=HIJO, sockets=lambda p: ([escucha_en(8000)], False))
+    assert "H6-SALIDAS-VENTANA-LIMPIA" in ids and "H6-SALIDAS-PUERTO-NO-VISTO" not in ids
+    assert ids["H6-SALIDAS-RESUMEN"].detalle["limites"]
+
+
+def test_listen_en_otro_puerto_no_vale():
+    ids = ids_de(servidor("vllm", pid=11), procesos_=HIJO, sockets=lambda p: ([escucha_en(9999)], False))
+    assert "H6-SALIDAS-VENTANA-LIMPIA" not in ids and "H6-SALIDAS-PUERTO-NO-VISTO" in ids
+
+
+@pytest.mark.parametrize("declarado", [{"pids": [11]}, {"process_names": ["VLLM::EngineCore"]}])
+def test_pids_declarados_mandan_aunque_no_se_vea_el_listen(declarado):
+    """En un contenedor el puerto interno no tiene por qué ser el publicado: lo declarado manda, como en la 0.16.1."""
+    ids = ids_de(servidor("vllm", pid=11), {**CFG_PASIVA, **declarado}, procesos_=HIJO, sockets=lambda p: ([], False))
+    assert "H6-SALIDAS-VENTANA-LIMPIA" in ids and "H6-SALIDAS-PUERTO-NO-VISTO" not in ids
+
+
+def test_servidor_sin_puerto_la_regla_no_se_aplica():
+    ids = ids_de(servidor("vllm", pid=11, puerto=None), procesos_=HIJO, sockets=lambda p: ([], False))
+    assert "H6-SALIDAS-VENTANA-LIMPIA" in ids and "H6-SALIDAS-PUERTO-NO-VISTO" not in ids
+
+
+def test_sin_listen_las_conexiones_vistas_se_informan_como_siempre():
+    ids = ids_de(servidor("vllm", pid=11), procesos_=HIJO, sockets=lambda p: ([fila(pid=11, estado="SYN_SENT")], False))
+    assert ids["H6-SALIDAS-CONEXION-1"].severidad == Severidad.ALTA
+    assert "H6-SALIDAS-PUERTO-NO-VISTO" in ids and "H6-SALIDAS-VENTANA-LIMPIA" not in ids
+
+
+def test_sin_listen_con_canario_se_envia_pero_no_concluye(ventanas_cortas):
+    canarios = []
+    with servidor_chat(None, canarios) as falso:
+        hs = modulo(servidor("vllm", pid=11, puerto=falso.puerto), activos=True, procesos_=HIJO,
+                    sockets=lambda p: ([], False)).ejecutar({"egress": ventanas_cortas})
+    ids = {h.id for h in hs}
+    assert len(canarios) == 3 and "H6-SALIDAS-PUERTO-NO-VISTO" in ids and "H6-SALIDAS-VENTANA-LIMPIA" not in ids
+
+
+def test_solo_cuentan_las_ventanas_donde_se_vio_el_listen():
+    """Una ventana con árbol pero sin LISTEN se descuenta (como una sin árbol): los segundos de VENTANA-LIMPIA y de
+    `limites` salen solo de las válidas."""
+    s = servidor("vllm", pid=11)
+    m, cfg, h = modulo(s), h6.validar_config(None)[0], []
+    m._resumen(h, s, cfg, [], [], obs([], "pasiva", puertos_escucha=[8000]), obs([], "activa", puertos_escucha=[]),
+               [], False)
+    ids = {x.id: x for x in h}
+    assert "durante 30 s" in ids["H6-SALIDAS-VENTANA-LIMPIA"].evidencia      # solo la pasiva (cada ventana dura 30 s)
+    assert ids["H6-SALIDAS-RESUMEN"].detalle["limites"].startswith("Sin salidas del árbol del servidor durante 30 s")
+    assert "ventana activa" in ids["H6-SALIDAS-PUERTO-NO-VISTO"].evidencia
+
+
+def test_la_seccion_del_informe_no_dice_que_no_salio_nada_sin_listen():
+    hs = modulo(servidor("vllm", pid=11), explicito=True, procesos_=HIJO,
+                sockets=lambda p: ([], False)).ejecutar({"egress": CFG_PASIVA})
+    informe = Informe({"name": "t", "authorization": {"authorized_by": "x", "scope": "y", "date": "z"}})
+    informe.anadir(hs)
+    md = informe.to_markdown()
+    assert "## Salidas de datos a la red (H6)" in md and "no escucha en el puerto 8000" in md
+    assert "Sin salidas del árbol" not in md and "No prueba que nunca salga nada" not in md
+
+
+# ------------------------------------------------------------------------------------------------ lectura de sockets
+def test_observar_anota_el_fallo_de_la_lectura_de_sockets():
+    reloj = Reloj()
+    comunes = dict(reloj=reloj, dormir=reloj.dormir, leer_procesos=lambda: {10: (1, "vllm")}, puerto_api=8000)
+    malo = h6.observar([10], 0.0, 0.1, leer_sockets=lambda pids: ([], False, True), **comunes)
+    assert malo.lectura_fallida and malo.pids == {10: "vllm"}
+    assert not h6.observar([10], 0.0, 0.1, leer_sockets=lambda pids: ([], False), **comunes).lectura_fallida
+
+
+@pytest.mark.parametrize("declarado", [{}, {"pids": [10]}])
+def test_fallo_de_la_lectura_de_sockets_no_es_ventana_limpia(declarado):
+    """Antes del arreglo, sockets_windows() devolvía [] al fallar y salía VENTANA-LIMPIA (incluso con egress.pids)."""
+    m = modulo(servidor("llama.cpp", pid=10), so="windows", explicito=True, sockets=lambda p: ([], False, True))
+    ids = {h.id: h for h in m.ejecutar({"egress": {**CFG_PASIVA, **declarado}})}
+    assert "H6-SALIDAS-VENTANA-LIMPIA" not in ids and ids["H6-SALIDAS-RESUMEN"].detalle["limites"] is None
+    nota = ids["H6-SALIDAS-LECTURA-SOCKETS"]
+    assert nota.estado == "sin_concluir" and "no hay filas" in nota.evidencia and "pasiva" in nota.evidencia
+    assert "H6-SALIDAS-PUERTO-NO-VISTO" not in ids      # el motivo es la lectura, no el puerto
+
+
+def test_leer_sockets_windows_distingue_el_fallo_de_no_hay_filas(monkeypatch):
+    class Falsa:
+        def __init__(self, resultado):
+            self.GetExtendedTcpTable = lambda *a: resultado
+
+    def lanza(nombre):
+        raise OSError("sin iphlpapi")
+    monkeypatch.setattr(red.ctypes, "WinDLL", lambda nombre: Falsa(5), raising=False)        # ERROR_ACCESS_DENIED
+    assert red.leer_sockets_windows() == ([], True) and red.sockets_windows() == []
+    monkeypatch.setattr(red.ctypes, "WinDLL", lambda nombre: Falsa(0), raising=False)
+    assert red.leer_sockets_windows()[1] is False
+    monkeypatch.setattr(red.ctypes, "WinDLL", lanza, raising=False)
+    assert red.leer_sockets_windows() == ([], True)
+
+
+# ------------------------------------------------------------------------------------------------ HOME del auditor
+def _etiqueta(propia):
+    """Lo que daría `red.owner_proceso` para un proceso del auditor (`propia`) o de otro usuario."""
+    if os.name == "nt":
+        return f"{os.environ.get('USERDOMAIN', 'PC')}\\{os.environ.get('USERNAME', 'yo')}" if propia else "OTRO\\otro"
+    return ("root" if os.getuid() == 0 else f"uid {os.getuid()}") if propia else f"uid {os.getuid() + 1}"
+
+
+@pytest.fixture
+def home_del_auditor(tmp_path, monkeypatch):
+    """HOME del auditor con un do_not_track y un usage_stats.json: solo deben leerse de un servidor del mismo usuario."""
+    carpeta = tmp_path / ".config" / "vllm"
+    carpeta.mkdir(parents=True)
+    (carpeta / "do_not_track").write_text("")
+    (carpeta / "usage_stats.json").write_text('{"log_time": "2026-01-01"}\n')
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(procesos, "entorno_legible", lambda pid: True)
+    monkeypatch.setattr(procesos, "leer_entorno", lambda pid, v: {})
+    return tmp_path
+
+
+def test_servidor_de_otro_usuario_sin_home_no_lee_los_ficheros_del_auditor(home_del_auditor, monkeypatch):
+    """Antes del arreglo se leía ~/.config/vllm del auditor: su do_not_track «cerraba» la telemetría de otro usuario."""
+    monkeypatch.setattr(red, "owner_proceso", lambda pid, *a, **k: (False, _etiqueta(False)))
+    hs, tabla = canales(servidor("vllm", pid=5))
+    h = hs["H6-SALIDAS-CANAL-TELEMETRIA"]
+    assert h.estado == "sin_concluir" and "do_not_track" in h.evidencia and "mismo usuario" in h.evidencia
+    assert "H6-SALIDAS-CANAL-TELEMETRIA-HISTORIAL" not in hs
+    assert next(t for t in tabla if t["canal"] == "TELEMETRIA")["estado"] == "sin comprobar"
+    assert "OTRO" not in h.evidencia                                  # no se vuelca el nombre del propietario
+
+
+def test_propietario_desconocido_tampoco_lee_el_home_del_auditor(home_del_auditor):
+    hs, _ = canales(servidor("vllm", pid=5))          # owner_proceso -> None (fixture autouse)
+    assert hs["H6-SALIDAS-CANAL-TELEMETRIA"].estado == "sin_concluir"
+
+
+def test_servidor_del_mismo_usuario_lee_el_home_del_auditor_como_antes(home_del_auditor, monkeypatch):
+    monkeypatch.setattr(red, "owner_proceso", lambda pid, *a, **k: (False, _etiqueta(True)))
+    hs, tabla = canales(servidor("vllm", pid=5))
+    assert "H6-SALIDAS-CANAL-TELEMETRIA" not in hs and "H6-SALIDAS-CANAL-TELEMETRIA-HISTORIAL" in hs
+    assert next(t for t in tabla if t["canal"] == "TELEMETRIA")["estado"] == "cerrado"
+
+
+def test_servidor_solo_visto_por_red_no_lee_el_home_del_auditor_ni_siendo_del_mismo_usuario(home_del_auditor, monkeypatch):
+    monkeypatch.setattr(red, "owner_proceso", lambda pid, *a, **k: (False, _etiqueta(True)))
+    hs, _ = canales(solo_http())
+    assert "H6-SALIDAS-CANAL-TELEMETRIA-HISTORIAL" not in hs
+    assert hs["H6-SALIDAS-CANAL-TELEMETRIA"].estado == "sin_concluir"
+
+
+def test_entorno_con_home_se_usa_como_antes(home_del_auditor, tmp_path_factory, monkeypatch):
+    monkeypatch.setattr(red, "owner_proceso", lambda pid, *a, **k: (False, _etiqueta(False)))
+    otro_home = tmp_path_factory.mktemp("home_servidor")
+    hs, _ = canales(servidor("vllm", pid=5, entorno={"HOME": str(otro_home)}))      # sin do_not_track en ese HOME
+    assert hs["H6-SALIDAS-CANAL-TELEMETRIA"].estado == "confirmado" and "H6-SALIDAS-CANAL-TELEMETRIA-HISTORIAL" not in hs
+    (otro_home / ".config" / "vllm").mkdir(parents=True)
+    (otro_home / ".config" / "vllm" / "do_not_track").write_text("")
+    hs, tabla = canales(servidor("vllm", pid=5, entorno={"HOME": str(otro_home)}))
+    assert "H6-SALIDAS-CANAL-TELEMETRIA" not in hs and next(t for t in tabla if t["canal"] == "TELEMETRIA")["estado"] == "cerrado"
+
+
+def test_raiz_config_vllm_prioridad_y_sin_servidor(home_del_auditor, monkeypatch):
+    assert h6.raiz_config_vllm({"VLLM_CONFIG_ROOT": "/v", "HOME": "/h"}) == Path("/v")
+    assert h6.raiz_config_vllm({"XDG_CONFIG_HOME": "/x", "HOME": "/h"}) == Path("/x") / "vllm"
+    assert h6.raiz_config_vllm({"HOME": "/h"}) == Path("/h") / ".config" / "vllm"
+    assert h6.raiz_config_vllm({}) is None
+    monkeypatch.setattr(red, "owner_proceso", lambda pid, *a, **k: (False, _etiqueta(True)))
+    assert h6.raiz_config_vllm({}, servidor("vllm", pid=5)) == home_del_auditor / ".config" / "vllm"
+    assert h6.raiz_config_vllm({}, servidor("vllm")) is None            # sin PID no hay propietario que comparar
+
+
+class _OsFalso:
+    """Lo que `_mismo_usuario_que_el_auditor` usa de `os`, para probar las dos ramas en cualquier sistema."""
+    def __init__(self, name, uid=1000, environ=None):
+        self.name, self.environ, self._uid = name, environ or {}, uid
+
+    def getuid(self):
+        return self._uid
+
+
+@pytest.mark.parametrize("etiqueta, uid, esperado", [
+    ("uid 1000", 1000, True), ("uid 1001", 1000, False), ("root", 1000, False), ("root", 0, True),
+    ("uid x", 1000, False), ("N/A", 1000, False), ("", 1000, False)])
+def test_mismo_usuario_en_linux_compara_el_uid(monkeypatch, etiqueta, uid, esperado):
+    monkeypatch.setattr(h6, "os", _OsFalso("posix", uid=uid))
+    monkeypatch.setattr(red, "owner_proceso", lambda pid, *a, **k: (False, etiqueta))
+    assert h6._mismo_usuario_que_el_auditor(5) is esperado
+
+
+@pytest.mark.parametrize("etiqueta, esperado", [
+    ("PC\\yo", True), ("pc\\YO", True), ("yo", True), ("OTRO\\yo", False), ("PC\\otro", False), ("N/D", False)])
+def test_mismo_usuario_en_windows_compara_dominio_y_usuario(monkeypatch, etiqueta, esperado):
+    monkeypatch.setattr(h6, "os", _OsFalso("nt", environ={"USERNAME": "yo", "USERDOMAIN": "PC"}))
+    monkeypatch.setattr(red, "owner_proceso", lambda pid, *a, **k: (False, etiqueta))
+    assert h6._mismo_usuario_que_el_auditor(5) is esperado
+
+
+def test_mismo_usuario_nunca_lanza(monkeypatch, capsys):
+    def lanza(*a, **k):
+        raise RuntimeError("tasklist roto")
+    monkeypatch.setattr(red, "owner_proceso", lanza)
+    assert h6._mismo_usuario_que_el_auditor(5) is False
+    monkeypatch.setattr(red, "owner_proceso", lambda pid, *a, **k: None)
+    assert h6._mismo_usuario_que_el_auditor(5) is False
+    assert capsys.readouterr() == ("", "")                 # no imprime nada (ni el nombre del propietario)
+
+
+# ------------------------------------------------------------------------------------------------ topes y Linux
+def test_el_listen_recortado_por_el_tope_cuenta_igual(monkeypatch):
+    """El LISTEN se toma de todas las filas del árbol, antes del tope: si no, un servidor con muchas conexiones
+    saldría «puerto no visto»."""
+    monkeypatch.setattr(h6, "MAX_FILAS_MUESTRA", 2)
+    entrantes = [fila(local="127.0.0.1", puerto_local=8000, remota="127.0.0.1", puerto=51000 + i) for i in range(3)]
+    obs = observar_guion([({10: (1, "vllm")}, entrantes + [ESCUCHA])], segundos=0.0)
+    assert obs.truncada and obs.puertos_escucha == [8000]
+
+
+def test_ventana_truncada_no_es_limpia(monkeypatch):
+    """Antes del arreglo, `truncada` no se miraba: con más filas del árbol que el tope, las que se descartaban no se
+    veían y aun así salía VENTANA-LIMPIA."""
+    monkeypatch.setattr(h6, "MAX_FILAS_MUESTRA", 1)
+    filas = [ESCUCHA, fila(local="127.0.0.1", puerto_local=8000, remota="127.0.0.1", puerto=51000)]
+    ids = ids_de(servidor("llama.cpp", pid=10), sockets=lambda p: (filas, False))
+    assert "H6-SALIDAS-VENTANA-LIMPIA" not in ids and ids["H6-SALIDAS-RESUMEN"].detalle["limites"] is None
+    nota = ids["H6-SALIDAS-LECTURA-SOCKETS"]
+    assert nota.estado == "sin_concluir" and "tope" in nota.evidencia and "pasiva" in nota.evidencia
+    assert "H6-SALIDAS-PUERTO-NO-VISTO" not in ids          # el LISTEN se vio: el motivo es el tope
+
+
+def test_leer_sockets_linux_distingue_el_fallo_de_no_hay_filas(tmp_path):
+    (tmp_path / "10" / "fd").mkdir(parents=True)
+    assert red.leer_sockets_linux({10}, raiz=str(tmp_path)) == ([], False, True)       # sin net/tcp: fallo
+    assert red.sockets_linux({10}, raiz=str(tmp_path)) == ([], False)                  # la firma de siempre
+    (tmp_path / "10" / "net").mkdir()
+    (tmp_path / "10" / "net" / "tcp").write_text(leer("proc_net_tcp.txt"), encoding="ascii")
+    filas, sin_permiso, fallo = red.leer_sockets_linux({10}, raiz=str(tmp_path))
+    assert filas and not sin_permiso and not fallo        # sin tcp6/udp (sin IPv6, o sin UDP) no es un fallo
+    (tmp_path / "10" / "net" / "udp").mkdir()             # existe pero no se puede leer como fichero
+    assert red.leer_sockets_linux({10}, raiz=str(tmp_path))[2] is True
+
+
+def test_observar_con_linux_que_no_lee_la_tabla_no_da_ventana_valida(tmp_path):
+    (tmp_path / "10" / "fd").mkdir(parents=True)
+    reloj = Reloj()
+    obs = h6.observar([10], 0.0, 0.1, reloj=reloj, dormir=reloj.dormir, leer_procesos=lambda: {10: (1, "vllm")},
+                      leer_sockets=lambda pids: red.leer_sockets_linux(pids, raiz=str(tmp_path)))
+    assert obs.lectura_fallida and obs.pids == {10: "vllm"}
+
+
+def test_observar_real_ve_el_listen_ipv4_e_ipv6_propio():
+    """Con los lectores reales de la plataforma (Windows o Linux): el LISTEN de este proceso en IPv4 y en `::`."""
+    s4 = socket.socket()
+    s4.bind(("127.0.0.1", 0))
+    s4.listen(1)
+    try:
+        s6 = socket.socket(socket.AF_INET6)
+        s6.bind(("::1", 0))
+        s6.listen(1)
+    except OSError:
+        s6 = None                                          # equipo sin IPv6: solo se comprueba IPv4
+    try:
+        obs = h6.observar([os.getpid()], 0.0, 0.1)
+        assert not obs.lectura_fallida and s4.getsockname()[1] in obs.puertos_escucha
+        if s6 is not None:
+            assert s6.getsockname()[1] in obs.puertos_escucha
+    finally:
+        s4.close()
+        if s6 is not None:
+            s6.close()

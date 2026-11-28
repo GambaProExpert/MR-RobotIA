@@ -26,6 +26,16 @@ def texto_direccion(servidor):
     return f"{servidor.host}:{servidor.puerto}"
 
 
+def asociado_a_proceso(servidor):
+    """¿Está el servidor asociado a un proceso legible? H2-ID lo asocia cuando reconoce su proceso (fuente «proceso»)
+    o cuando dejó su línea de órdenes o su entorno. Si se identificó solo por la red, su PID (si lo tiene) es el del
+    proceso que escucha en el puerto, que puede ser un proxy inverso o un reenviador (nginx, docker-proxy,
+    wslrelay.exe): su entorno, su propietario y sus conexiones no son los del servidor. Lo usan H2 y H6."""
+    if servidor.opciones or servidor.entorno:
+        return True
+    return servidor.pid is not None and "proceso" in servidor.fuentes
+
+
 def rotular(hallazgos, servidor):
     """Antepone a la evidencia de cada hallazgo de qué servidor habla: en un mismo host
     puede haber varios y sus hallazgos comparten identificador."""

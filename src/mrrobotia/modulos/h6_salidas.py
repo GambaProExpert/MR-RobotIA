@@ -26,13 +26,20 @@ Si el servidor se identificó solo por red, el proceso que escucha en el puerto 
 wslrelay.exe): no se lee su entorno y, sin egress.pids ni egress.process_names, una ventana sin conexiones no es limpia
 (`H6-SALIDAS-PROCESO-NO-ASOCIADO`). Una ventana en la que no se vio el árbol, o en la que no se pudieron leer los
 descriptores de alguno de sus procesos (`H6-SALIDAS-SIN-PERMISO`), no cuenta como limpia, y si el árbol deja de verse tras
-la ventana pasiva no se envía canario.
+la ventana pasiva no se envía canario. Tampoco cuenta como limpia una ventana en la que el árbol observado no escucha en
+el puerto del servidor (solo un hijo como VLLM::EngineCore, la red de un contenedor o una lectura de sockets que falló:
+`H6-SALIDAS-PUERTO-NO-VISTO`), salvo que se declaren egress.pids o egress.process_names (manda lo declarado) o que el
+servidor no tenga puerto TCP; si la lectura de sockets falla o no se lee entera (se supera un tope) sale
+`H6-SALIDAS-LECTURA-SOCKETS` y la ventana tampoco cuenta. Los ficheros de
+estado de vLLM (`do_not_track`, `usage_stats.json`) se leen del HOME del entorno del servidor; el del auditor solo si el
+servidor es de este mismo usuario y está asociado a su proceso: si no, esos ficheros quedan «sin comprobar».
 
 PRIVACIDAD: el canario nunca se imprime ni se guarda; las URL de proxy y de MCP no se conservan (solo presencia).
 """
 from __future__ import annotations
 
 import ipaddress
+import getpass
 import json
 import math
 import os
@@ -48,7 +55,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from mrrobotia import procesos, red
-from mrrobotia.contexto import rotular
+from mrrobotia.contexto import asociado_a_proceso, rotular
 from mrrobotia.nucleo import Hallazgo, Modulo, Severidad
 from mrrobotia.perfiles import perfil_de
 from mrrobotia.perfiles.base import REFS_SUPPLY
@@ -235,14 +242,16 @@ class Observacion:
     clases: dict = field(default_factory=dict)       # clase -> filas vistas (recuento de todas las muestras)
     sin_permiso: bool = False                        # Linux: algún fd del árbol no se pudo leer
     truncada: bool = False                           # se superó un tope de filas o de conexiones
-    puertos_escucha: list = field(default_factory=list)
+    puertos_escucha: list = field(default_factory=list)    # puertos TCP en LISTEN de los procesos del árbol
+    lectura_fallida: bool = False                    # la lectura de la tabla de sockets falló: «sin filas» no vale
     ventana: str = ""
 
 
 def _leer_sockets_defecto(pids):
     if os.name == "nt":
-        return red.sockets_windows(), False
-    return red.sockets_linux(pids)
+        filas, fallo = red.leer_sockets_windows()
+        return filas, False, fallo
+    return red.leer_sockets_linux(pids)
 
 
 def observar(raices, segundos, intervalo, *, nombres=(), permitidas=(), propias_extra=(), puerto_api=None,
@@ -250,8 +259,10 @@ def observar(raices, segundos, intervalo, *, nombres=(), permitidas=(), propias_
              ventana=""):
     """Muestrea durante `segundos` (al menos una vez) las conexiones del árbol de procesos de `raices` (PID) o de los
     procesos cuyo nombre esté en `nombres`. El árbol se recalcula en cada muestra (vLLM crea sus hijos después de
-    arrancar). `leer_procesos() -> {pid: (ppid, nombre)}` y `leer_sockets(pids) -> (filas, sin_permiso)` son
-    inyectables. Los tiempos son relativos a `t0` (reloj común con el envío del canario)."""
+    arrancar). `leer_procesos() -> {pid: (ppid, nombre)}` y `leer_sockets(pids) -> (filas, sin_permiso[, fallo])`
+    son inyectables (`fallo`: la lectura de la tabla de sockets falló; sin él se da por buena). Los puertos en
+    escucha del árbol se toman de todas sus filas, antes de los topes. Los tiempos son relativos a `t0` (reloj común
+    con el envío del canario)."""
     leer_procesos = leer_procesos or procesos.tabla_pid_ppid
     leer_sockets = leer_sockets or _leer_sockets_defecto
     t0 = reloj() if t0 is None else t0
@@ -266,8 +277,12 @@ def observar(raices, segundos, intervalo, *, nombres=(), permitidas=(), propias_
         pids = procesos.arbol_de(tabla, todas)
         ahora = reloj() - t0
         if pids:
-            filas, sin_permiso = leer_sockets(pids)
+            lectura = leer_sockets(pids)
+            filas, sin_permiso = lectura[0], lectura[1]
             obs.sin_permiso = obs.sin_permiso or sin_permiso
+            obs.lectura_fallida = obs.lectura_fallida or (len(lectura) > 2 and bool(lectura[2]))
+            # Antes de los topes: un LISTEN recortado haría «no visto» el puerto y entrantes las salidas.
+            escucha |= {f.puerto_local for f in filas if f.estado == "LISTEN" and f.pid in pids}
             if len(filas) > MAX_FILAS_MUESTRA * 20:
                 filas, obs.truncada = filas[:MAX_FILAS_MUESTRA * 20], True
             propias = {f.local for f in filas} | set(propias_extra)
@@ -275,7 +290,6 @@ def observar(raices, segundos, intervalo, *, nombres=(), permitidas=(), propias_
             del_arbol = [f for f in filas if f.pid in pids]
             if len(del_arbol) > MAX_FILAS_MUESTRA:
                 del_arbol, obs.truncada = del_arbol[:MAX_FILAS_MUESTRA], True
-            escucha |= {f.puerto_local for f in del_arbol if f.estado == "LISTEN"}
             for pid in pids:
                 obs.pids[pid] = tabla[pid][1]
             for f in del_arbol:
@@ -496,14 +510,41 @@ def entorno_de(servidor):
     return env, legible
 
 
-def raiz_config_vllm(env):
-    """Carpeta de estado de vLLM: `$VLLM_CONFIG_ROOT`, `$XDG_CONFIG_HOME/vllm` o `~/.config/vllm`."""
+def _mismo_usuario_que_el_auditor(pid):
+    """¿El proceso `pid` es del mismo usuario que ejecuta MRRobotIA? False si no se puede saber. Usa `red.owner_proceso`
+    (Linux: uid; Windows: dominio y usuario de tasklist) y compara sin volcar el nombre. Nunca lanza."""
+    try:
+        info = red.owner_proceso(pid)
+        if info is None:
+            return False
+        etiqueta = str(info[1]).strip()
+        if os.name != "nt":
+            uid = 0 if etiqueta == "root" else int(etiqueta.split()[1]) if etiqueta.startswith("uid ") else None
+            return uid is not None and uid == os.getuid()
+        dominio, _, usuario = etiqueta.rpartition("\\")
+        mio = (os.environ.get("USERNAME") or getpass.getuser()).lower()
+        if not usuario or usuario.lower() != mio:
+            return False
+        return not dominio or not os.environ.get("USERDOMAIN") or dominio.lower() == os.environ["USERDOMAIN"].lower()
+    except Exception:
+        return False
+
+
+def raiz_config_vllm(env, servidor=None):
+    """Carpeta de estado de vLLM: `$VLLM_CONFIG_ROOT`, `$XDG_CONFIG_HOME/vllm` o `$HOME/.config/vllm`, del ENTORNO DEL
+    SERVIDOR. Si el entorno no trae ninguna, solo se recurre al HOME del auditor cuando el servidor está asociado a su
+    proceso y ese proceso es del mismo usuario que ejecuta MRRobotIA: si no, el HOME del auditor no es el del servidor
+    y sus ficheros (`do_not_track`, `usage_stats.json`) no dicen nada de él. Devuelve None si no se puede saber."""
     if isinstance(env.get("VLLM_CONFIG_ROOT"), str) and env["VLLM_CONFIG_ROOT"]:
         return Path(env["VLLM_CONFIG_ROOT"])
     if isinstance(env.get("XDG_CONFIG_HOME"), str) and env["XDG_CONFIG_HOME"]:
         return Path(env["XDG_CONFIG_HOME"]) / "vllm"
-    home = env.get("HOME") if isinstance(env.get("HOME"), str) and env.get("HOME") else str(Path.home())
-    return Path(home) / ".config" / "vllm"
+    if isinstance(env.get("HOME"), str) and env["HOME"]:
+        return Path(env["HOME"]) / ".config" / "vllm"
+    if (servidor is not None and servidor.pid is not None and asociado_a_proceso(servidor)
+            and _mismo_usuario_que_el_auditor(servidor.pid)):
+        return Path.home() / ".config" / "vllm"
+    return None
 
 
 class _Canales:
@@ -549,14 +590,19 @@ def no_asociado(servidor):
     """True si el servidor no está asociado a un proceso legible: H2-ID no dejó ni opciones ni entorno y, o no hay PID,
     o el servidor se identificó solo por red (sin la fuente «proceso»: el PID es el que escucha en el puerto, que
     puede ser un proxy inverso o un reenviador de contenedor como nginx o docker-proxy). Incluye `sin_proceso_legible`.
-    Un servidor con fuente «proceso» y PID se da por asociado: su línea de órdenes se leyó al identificarlo."""
-    return sin_proceso_legible(servidor) or (
-        not servidor.opciones and not servidor.entorno and "proceso" not in servidor.fuentes)
+    Un servidor con fuente «proceso» y PID se da por asociado: su línea de órdenes se leyó al identificarlo.
+    El criterio es el común de `contexto.asociado_a_proceso`, que también usa H2."""
+    return not asociado_a_proceso(servidor)
+
+
+MOTIVO_SIN_RAIZ = ("el entorno del servidor no trae HOME, XDG_CONFIG_HOME ni VLLM_CONFIG_ROOT y el HOME del auditor "
+                   "solo se usa si el servidor es de este mismo usuario y está asociado a su proceso")
 
 
 def _canal_telemetria_vllm(c, s, env, legible, cfg, raiz):
     estado, variable = exclusion_telemetria(env)
-    fichero = cfg["history_files"] and (raiz / "do_not_track").is_file()
+    fichero = cfg["history_files"] and raiz is not None and (raiz / "do_not_track").is_file()
+    sin_raiz = cfg["history_files"] and raiz is None      # no se pudo saber de quién es la carpeta de estado
     cpu = "cpu" in (s.version or "").lower()
     if estado == "valida" or fichero:
         c.cerrado("TELEMETRIA", f"exclusión válida ({variable})" if estado == "valida" else "existe do_not_track en la "
@@ -564,8 +610,16 @@ def _canal_telemetria_vllm(c, s, env, legible, cfg, raiz):
     elif estado == "invalida":
         c.abierto("TELEMETRIA-EXCLUSION-INVALIDA", "La exclusión de telemetría de vLLM no tiene un valor que vLLM acepte",
                   Severidad.BAJA, f"{variable} está definida pero vLLM solo la acepta con el valor exacto 1 (con true o "
-                  "yes envía igual: medido); no hay otra variable válida ni fichero do_not_track",
+                  "yes envía igual: medido); no hay otra variable válida"
+                  + (" (no se consultó do_not_track: " + MOTIVO_SIN_RAIZ + ")" if sin_raiz else " ni fichero do_not_track"),
                   "Define VLLM_NO_USAGE_STATS=1 o DO_NOT_TRACK=1 (exactamente 1) si no quieres que salgan datos del equipo.")
+    elif legible and sin_raiz:
+        c.abierto("TELEMETRIA", "Telemetría de vLLM sin comprobar", Severidad.BAJA,
+                  "no consta ninguna variable de exclusión en el entorno del servidor, pero no se consultaron do_not_track "
+                  "ni usage_stats.json: "
+                  + MOTIVO_SIN_RAIZ + "; no se afirma que la telemetría esté cerrada ni abierta",
+                  "Comprueba que VLLM_NO_USAGE_STATS=1 o DO_NOT_TRACK=1 estén definidas, o ejecuta MRRobotIA con el usuario "
+                  "del servidor.", estado="sin_concluir")
     elif legible:
         sev = Severidad.INFO if cpu else Severidad.BAJA
         c.abierto("TELEMETRIA", "vLLM envía estadísticas de uso al exterior", sev,
@@ -603,9 +657,9 @@ def _historial_vllm(c, raiz):
 
 
 def _canales_vllm(c, s, env, legible, cfg, expuesto):
-    raiz = raiz_config_vllm(env)
+    raiz = raiz_config_vllm(env, s)
     _canal_telemetria_vllm(c, s, env, legible, cfg, raiz)
-    if cfg["history_files"]:
+    if cfg["history_files"] and raiz is not None:
         _historial_vllm(c, raiz)
     o = s.opciones
     if o.get("model_remoto") is True:
@@ -993,6 +1047,17 @@ class H6Salidas(Modulo):
             nombre = ""
         return nombre or "desconocido"
 
+    @staticmethod
+    def _nombres_arbol(observadas, tope=8):
+        """Nombres de los procesos del árbol (solo el ejecutable: sin rutas ni argumentos), sin repetir."""
+        nombres = set()
+        for o in observadas:
+            for n in o.pids.values():
+                partes = re.split(r"[\\/]", str(n or "").strip())[-1].split()
+                nombres.add(partes[0] if partes else "?")
+        orden = sorted(nombres)
+        return ", ".join(orden[:tope]) + (f" y {len(orden) - tope} más" if len(orden) > tope else "")
+
     def _resumen(self, h, s, cfg, tabla, envios, pasiva, activa, _, expuesto, ok=0, no_concluyente=False):
         observadas = [o for o in (pasiva, activa) if o is not None]
         conexiones = []
@@ -1002,9 +1067,21 @@ class H6Salidas(Modulo):
                     "puertos_internos": perfil_de(s).puertos_internos}
             extra, conexiones, hay_salidas = hallazgos_desde_observacion(pasiva, activa, envios, meta)
             h.extend(extra)
-        # Una ventana en la que no se vio el árbol no cuenta como limpia (sus segundos no suman en VENTANA-LIMPIA).
-        total_s = round(sum(o.segundos for o in observadas if o.pids), 1)
-        sin_arbol = bool(observadas) and not any(o.pids for o in observadas)
+        # Una ventana solo cuenta como limpia (sus segundos suman en VENTANA-LIMPIA y en `limites`) si se vio el árbol,
+        # se leyó bien la tabla de sockets y el árbol escucha en el puerto del servidor (ver `exige_puerto`).
+        con_arbol = [o for o in observadas if o.pids]
+        sin_arbol = bool(observadas) and not con_arbol
+        # Regla del puerto: sin ver el LISTEN del servidor no se sabe si se observó el servidor de la API o solo un hijo
+        # (VLLM::EngineCore), un proceso de otra red (contenedor) o una lectura de sockets que falló. No se aplica si el
+        # servidor no tiene puerto TCP (p. ej. un socket UNIX) ni si el usuario declaró egress.pids o
+        # egress.process_names: manda lo declarado (en un contenedor el puerto interno no tiene por qué ser el
+        # publicado en el host).
+        exige_puerto = s.puerto is not None and not cfg["pids"] and not cfg["process_names"]
+        # Lectura incompleta: falló la tabla de sockets o se superó un tope (filas por muestra, destinos por ventana).
+        lectura_mala = [o for o in con_arbol if o.lectura_fallida or o.truncada]
+        sin_puerto = [o for o in con_arbol if exige_puerto and not o.lectura_fallida and s.puerto not in o.puertos_escucha]
+        validas = [o for o in con_arbol if not any(o is x for x in lectura_mala + sin_puerto)]
+        total_s = round(sum(o.segundos for o in validas), 1)
         perdidas = [o.ventana for o in observadas if not o.pids] if not sin_arbol else []
         if sin_arbol:
             h.append(Hallazgo(MODULO, "H6-SALIDAS-SIN-PID", "No se encontró el proceso del servidor durante la observación",
@@ -1019,6 +1096,31 @@ class H6Salidas(Modulo):
                               "Comprueba que el servidor sigue arrancado (un reinicio cambia su PID) y repite."))
         # Sin poder leer los descriptores de algún proceso del árbol, sus conexiones no se atribuyen: no es limpia.
         ciega = any(o.sin_permiso for o in observadas)
+        if lectura_mala:
+            fallidas = [o.ventana for o in lectura_mala if o.lectura_fallida]
+            truncadas = [o.ventana for o in lectura_mala if o.truncada and not o.lectura_fallida]
+            motivos = ([f"la lectura de la tabla de sockets falló en la ventana {', '.join(fallidas)}: «ninguna conexión» "
+                        "no es aquí lo mismo que «no hay filas»"] if fallidas else []) + (
+                       [f"en la ventana {', '.join(truncadas)} se superó el tope de filas por muestra ({MAX_FILAS_MUESTRA} "
+                        f"del árbol) o de destinos ({MAX_CONEXIONES}) y no se registró todo"] if truncadas else [])
+            h.append(Hallazgo(
+                MODULO, "H6-SALIDAS-LECTURA-SOCKETS", "No se pudo leer entera la tabla de sockets del sistema",
+                Severidad.INFO, "sin_concluir", "; ".join(motivos) + (", así que esas ventanas no cuentan como limpias"
+                                                                       if len(lectura_mala) > 1 else
+                                                                       ", así que esa ventana no cuenta como limpia"),
+                "Repite el escaneo (con menos tráfico si se superó el tope); si persiste, ejecuta MRRobotIA con permisos "
+                "suficientes o desde donde corre el servidor.", REFS_SALIDA))
+        if sin_puerto and not ciega:
+            ventanas = ", ".join(o.ventana for o in sin_puerto)
+            h.append(Hallazgo(
+                MODULO, "H6-SALIDAS-PUERTO-NO-VISTO", "El árbol observado no escucha en el puerto del servidor",
+                Severidad.INFO, "sin_concluir",
+                f"el árbol observado ({self._nombres_arbol(sin_puerto)}) no escucha en el puerto {s.puerto} del servidor "
+                f"en la ventana {ventanas}: lo observado puede no ser el servidor de la API. Puede significar que solo se "
+                "reconoció un proceso hijo (por ejemplo VLLM::EngineCore) y no el servidor de la API, que la red de un "
+                "contenedor es otra o que la lectura de la tabla de sockets falló; por eso esa ventana no cuenta como limpia",
+                "Indica el PID o el nombre del proceso de la API en egress.pids o egress.process_names (manda lo declarado), "
+                "o ejecuta MRRobotIA donde corre el servidor (dentro de WSL o del contenedor).", REFS_SALIDA))
         if observadas and not hay_salidas and not sin_arbol and no_concluyente:
             h.append(Hallazgo(
                 MODULO, "H6-SALIDAS-PROCESO-NO-ASOCIADO", "No se puede afirmar que el servidor no saque datos",
@@ -1028,7 +1130,7 @@ class H6Salidas(Modulo):
                 "como limpia",
                 "Indica el PID o el nombre del servidor en egress.pids o egress.process_names, o ejecuta MRRobotIA donde "
                 "corre el servidor (dentro de WSL o del contenedor).", REFS_SALIDA))
-        elif observadas and not hay_salidas and not sin_arbol and not ciega:
+        elif observadas and not hay_salidas and not sin_arbol and not ciega and validas:
             h.append(Hallazgo(MODULO, "H6-SALIDAS-VENTANA-LIMPIA", "Sin salidas durante la observación", Severidad.INFO,
                               "informativo", frase_ventana_limpia(total_s, cfg["interval_ms"]), "", REFS_SALIDA))
         muestras = sum(o.muestras for o in observadas)
@@ -1046,11 +1148,13 @@ class H6Salidas(Modulo):
                     f"{publicas} públicas, {privadas} privadas"
                     + (" (del proceso que escucha en el puerto, que puede no ser el servidor)"
                        if observadas and no_concluyente else "")
+                    + (" (ninguna ventana vale como limpia: el árbol observado no escucha en el puerto del servidor o la "
+                       "tabla de sockets no se leyó entera)" if con_arbol and not validas else "")
                     + " · canales abiertos: "
                     f"{', '.join(abiertos) or ('ninguno de los comprobados' if sin_comprobar else 'ninguno')}"
                     + (f" · canales sin comprobar: {', '.join(sin_comprobar)}" if sin_comprobar else ""))
         limites = None
-        if observadas and not hay_salidas and not sin_arbol and not no_concluyente and not ciega:
+        if observadas and not hay_salidas and not sin_arbol and not no_concluyente and not ciega and validas:
             limites = frase_ventana_limpia(total_s, cfg["interval_ms"])
         h.append(Hallazgo(MODULO, "H6-SALIDAS-RESUMEN", "Resumen de las salidas de datos", Severidad.INFO, "informativo",
                           cabecera, "", REFS_SALIDA,

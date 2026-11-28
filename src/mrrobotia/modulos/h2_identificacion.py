@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from mrrobotia import herramientas, procesos, red
-from mrrobotia.contexto import Contexto, ServidorDetectado, texto_direccion, texto_enlace
+from mrrobotia.contexto import Contexto, ServidorDetectado, asociado_a_proceso, texto_direccion, texto_enlace
 from mrrobotia.herramientas import Herramienta
 from mrrobotia.nucleo import Hallazgo, Modulo, Severidad
 from mrrobotia.perfiles import GENERICO, PERFILES
@@ -347,7 +347,8 @@ def _evidencia_servidor(s):
               f"enlace: {texto_enlace(s.enlace)}" + (f" ({', '.join(s.escucha)})" if s.escucha else ""),
               f"autenticación: {s.autenticacion or 'sin comprobar'}"]
     if s.pid is not None:
-        partes.append(f"pid {s.pid}")
+        # Solo por la red, el PID es el del proceso que escucha en el puerto: puede ser un proxy, no el servidor.
+        partes.append(f"pid {s.pid}" + ("" if asociado_a_proceso(s) else " (proceso que escucha en el puerto)"))
     return "; ".join(partes)
 
 

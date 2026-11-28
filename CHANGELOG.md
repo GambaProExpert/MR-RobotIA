@@ -3,6 +3,34 @@
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el proyecto se adhiere al [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.16.2] - 2026-11-28
+
+Cierra los falsos negativos de H6 y H2 que dejó anotados la revisión de la 0.16.1: casos en los que se afirmaba algo
+del servidor (sobre todo «no salió nada») sin haberlo observado de verdad.
+
+### Corregido
+- H6-SALIDAS: una ventana solo cuenta como limpia si el árbol observado escucha (`LISTEN`) en el puerto del servidor.
+  Si no (por ejemplo, solo se reconoció el hijo `VLLM::EngineCore` o la red de un contenedor es otra), sale
+  `H6-SALIDAS-PUERTO-NO-VISTO` (INFO, sin concluir, con los ejecutables del árbol sin ruta ni argumentos) en vez de
+  `H6-SALIDAS-VENTANA-LIMPIA`, y los segundos de la ventana limpia y del resumen salen solo de las ventanas válidas. No
+  se aplica con `egress.pids` o `egress.process_names` (manda lo declarado) ni a un servidor sin puerto TCP, y se omite
+  si ya sale `H6-SALIDAS-SIN-PERMISO`.
+- H6-SALIDAS: si la tabla de sockets no se puede leer (Windows: `GetExtendedTcpTable`; Linux: `/proc/<pid>/net/tcp`) o
+  no se lee entera (se supera el tope de filas por muestra o de destinos), sale `H6-SALIDAS-LECTURA-SOCKETS` (INFO, sin
+  concluir) y esa ventana no cuenta como limpia, haya o no `egress.pids`: antes «sin filas» valía por «sin conexiones».
+  Los puertos en escucha del árbol se toman antes de los topes. `red.leer_sockets_windows()` y
+  `red.leer_sockets_linux()` devuelven también el fallo.
+- H6-SALIDAS: `do_not_track` y `usage_stats.json` de vLLM se buscan en el entorno del servidor (`VLLM_CONFIG_ROOT`,
+  `XDG_CONFIG_HOME`, `HOME`); el HOME del auditor solo se usa si el servidor está asociado a su proceso y es del mismo
+  usuario (uid en Linux; dominio y usuario en Windows, sin volcar el nombre). Si no, la telemetría sale «sin comprobar»
+  en vez de «cerrada» por un `do_not_track` ajeno, y `TELEMETRIA-HISTORIAL` no se busca.
+- H2: con un servidor identificado solo por la red, `H2-ENV` y `H2-OWNER` ya no leen el entorno ni atribuyen el
+  propietario del proceso que escucha en el puerto (que puede ser nginx, docker-proxy o wslrelay.exe): salen «sin
+  comprobar» (INFO, sin concluir), y `H2-ID-SERVIDOR` añade «(proceso que escucha en el puerto)» a su PID. H2 y H6
+  comparten el criterio (`contexto.asociado_a_proceso`).
+- Guías (`docs/GUIA.md`, `docs/GUIDE.md`): cuándo cuenta una ventana como limpia, el HOME del auditor y los servidores
+  identificados solo por la red.
+
 ## [0.16.1] - 2026-11-27
 
 Las dos decisiones que quedaron abiertas en la 0.15.1.

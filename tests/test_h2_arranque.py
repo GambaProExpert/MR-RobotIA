@@ -255,21 +255,21 @@ def test_evaluar_env():
 
 def test_env_presencia_sin_valor(monkeypatch):
     monkeypatch.setattr(h2a.procesos, "leer_entorno", lambda pid, v: {"OPENAI_API_KEY": True, "HF_TOKEN": True})
-    h = uno(ejecutar(servidor(pid=5)), "H2-ENV")
+    h = uno(ejecutar(servidor(pid=5, fuentes=["proceso"])), "H2-ENV")
     assert h.severidad == Severidad.MEDIA and "HF_TOKEN" in h.evidencia and "OPENAI_API_KEY" in h.evidencia
 
 
 def test_env_legible_sin_claves(monkeypatch):
     monkeypatch.setattr(h2a.procesos, "leer_entorno", lambda pid, v: {})
     monkeypatch.setattr(h2a.procesos, "entorno_legible", lambda pid: True)
-    h = uno(ejecutar(servidor(pid=5)), "H2-ENV")
+    h = uno(ejecutar(servidor(pid=5, fuentes=["proceso"])), "H2-ENV")
     assert h.severidad == Severidad.INFO and "ninguna" in h.evidencia
 
 
 def test_env_no_legible_no_afirma_nada(monkeypatch):
     monkeypatch.setattr(h2a.procesos, "leer_entorno", lambda pid, v: {})
     monkeypatch.setattr(h2a.procesos, "entorno_legible", lambda pid: False)
-    h = uno(ejecutar(servidor(pid=5)), "H2-ENV")
+    h = uno(ejecutar(servidor(pid=5, fuentes=["proceso"])), "H2-ENV")
     assert h.severidad == Severidad.INFO and "no es legible" in h.evidencia and "sin comprobar" in h.titulo
 
 
@@ -277,9 +277,35 @@ def test_env_del_auditor_no_cuenta(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", CANARIO)
     monkeypatch.setattr(h2a.procesos, "leer_entorno", lambda pid, v: {})
     monkeypatch.setattr(h2a.procesos, "entorno_legible", lambda pid: True)
-    h = ejecutar(servidor(pid=5))
+    h = ejecutar(servidor(pid=5, fuentes=["proceso"]))
     assert "GROQ_API_KEY" not in repr(h) and CANARIO not in repr(h)
 
 
 def test_env_sin_proceso_local():
     assert "no hay un proceso local" in uno(ejecutar(servidor(pid=None)), "H2-ENV").evidencia
+
+
+# ------------------------- servidor identificado solo por la red: el PID es el del proceso que escucha
+def test_env_solo_red_no_lee_el_entorno_del_proxy(monkeypatch):
+    """Con PID de un posible docker-proxy y fuente solo HTTP, no se lee su entorno ni se afirma nada."""
+    def no_debe_leer(pid, *a):
+        raise AssertionError("se leyó el entorno del proceso que escucha en el puerto")
+    monkeypatch.setattr(h2a.procesos, "leer_entorno", no_debe_leer)
+    monkeypatch.setattr(h2a.procesos, "entorno_legible", no_debe_leer)
+    h = uno(ejecutar(servidor(pid=77, fuentes=["http"])), "H2-ENV")
+    assert h.estado == "sin_concluir" and h.severidad == Severidad.INFO and "sin comprobar" in h.titulo
+    assert "solo por la red" in h.evidencia and "proxy" in h.evidencia and "reenviador" in h.evidencia
+    assert "a mano" in h.recomendacion and "donde corre" in h.recomendacion
+
+
+def test_env_solo_red_no_da_falso_positivo(monkeypatch):
+    monkeypatch.setattr(h2a.procesos, "leer_entorno", lambda pid, v: {"OPENAI_API_KEY": True})
+    monkeypatch.setattr(h2a.procesos, "entorno_legible", lambda pid: True)
+    h = uno(ejecutar(servidor(pid=77, fuentes=["http"])), "H2-ENV")
+    assert h.estado == "sin_concluir" and "OPENAI_API_KEY" not in h.evidencia
+
+
+def test_env_asociado_por_proceso_se_lee_como_antes(monkeypatch):
+    monkeypatch.setattr(h2a.procesos, "leer_entorno", lambda pid, v: {"HF_TOKEN": True})
+    h = uno(ejecutar(servidor(pid=5, fuentes=["http", "proceso"])), "H2-ENV")
+    assert h.severidad == Severidad.MEDIA and "HF_TOKEN" in h.evidencia

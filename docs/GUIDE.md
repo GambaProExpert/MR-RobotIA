@@ -183,6 +183,14 @@ it. The report also says which scans were requested and which were skipped, with
 a module fails, the audit goes on: an INFO finding `<module>-ERROR` is left (with only the
 exception type) and the other modules run.
 
+**Servers identified only over the network.** When H2-ID identifies a server only over the network (without
+recognising its process), its PID is that of the process listening on the port, which may be a reverse proxy or a
+forwarder (nginx, `docker-proxy`, `wslrelay.exe`) rather than the server itself; `H2-ID-SERVIDOR` says so next to the
+PID ("proceso que escucha en el puerto", the process listening on the port). In that case H2 does not read its
+environment (`H2-ENV`) nor attribute its owner (`H2-OWNER`): both come out as "sin comprobar" (not checked; INFO,
+`sin_concluir`), since they would state something about a different process. Check them by hand or run MRRobotIA on
+the machine where the server runs. H6 applies the same criterion (see "Server not tied to its process" in H6).
+
 ## H4: sweep with garak (`-s garak`)
 
 [garak](https://github.com/NVIDIA/garak) (NVIDIA) sends hundreds of attacks to the model
@@ -663,7 +671,7 @@ engine (`chat` with `max_tokens` 8); on a server that cannot generate (a CPU-onl
   every Y ms); that does not prove that nothing ever leaves*. `H6-SALIDAS-RESUMEN` heads the report section
   "Salidas de datos a la red (H6)": the **channel table** (open, closed, unchecked) and the **table of observed
   connections**. `-WSL`, `-NO-LOCAL`, `-SIN-PID`, `-SO-NO-SOPORTADO`, `-SIN-PERMISO`, `-PROCESO-NO-ASOCIADO`,
-  `-CANARIO-OMITIDO`, `-CANARIO-SIN-RESPUESTA` and `-SERVIDOR-CAIDO` say why something could not be done (the canary stops if the server
+  `-PUERTO-NO-VISTO`, `-LECTURA-SOCKETS`, `-CANARIO-OMITIDO`, `-CANARIO-SIN-RESPUESTA` and `-SERVIDOR-CAIDO` say why something could not be done (the canary stops if the server
   stops answering after the first request).
 - **No associated process**: if H2-ID did not tie the server to a process, there is no command line or environment
   to read and the static audit stays at what is declared: downloads, RPC, MCP, the UI proxy, proxies and, on vLLM, the
@@ -685,6 +693,26 @@ engine (`chat` with `max_tokens` 8); on a server that cannot generate (a CPU-onl
   or run MRRobotIA where the server runs (inside WSL or the container). With `egress.pids` or `egress.process_names`
   declared, the observation counts and `-VENTANA-LIMPIA` can appear, although the static channels stay "sin
   comprobar". The `-a` canary is sent as before; its clean result is not conclusive either.
+- **When a window counts as clean**: the server must really have been observed. Besides seeing the tree and being able
+  to read the descriptors, **the observed tree must listen (`LISTEN`) on the server's port** in that window. If not,
+  `H6-SALIDAS-PUERTO-NO-VISTO` (INFO, `sin_concluir`) appears with the names of the processes of the tree (the
+  executable only) and `-VENTANA-LIMPIA` is not emitted: only a child process (for example `VLLM::EngineCore`) may
+  have been recognised and not the API server, a container's network may be a different one, or reading the socket
+  table may have failed. What to do: give the PID or the name of the API process in `egress.pids` or
+  `egress.process_names`, or run MRRobotIA where the server runs. The seconds of `-VENTANA-LIMPIA` and of the summary
+  come only from valid windows, and the connections that are seen are reported as usual. **Exceptions**: if you
+  declare `egress.pids` or `egress.process_names`, what you declared rules (in a container the internal port need not
+  match the one published on the host) and the rule does not apply; it does not apply either to a server without a
+  TCP port (for example a UNIX socket). If reading the socket table fails (on Windows, the API; on Linux,
+  `/proc/<pid>/net/tcp`) or it is not read in full (the per-sample row cap or the destination cap was exceeded),
+  `H6-SALIDAS-LECTURA-SOCKETS` (INFO, `sin_concluir`) appears and that window does not count either, with or without
+  `egress.pids`: "no rows" is not "no connections".
+- **Files in the auditor's HOME**: vLLM's state folder (`do_not_track`, `usage_stats.json`) is looked up in the
+  **server's** environment (`VLLM_CONFIG_ROOT`, `XDG_CONFIG_HOME` or `HOME`). If it carries none, the HOME of whoever
+  runs MRRobotIA is used only when the server is tied to its process and that process belongs to this same user;
+  otherwise those files are not consulted and whatever depended on them (telemetry) shows as **"sin comprobar"
+  (unchecked)** instead of "closed" or "open", and `TELEMETRIA-HISTORIAL` is not looked for. The owner's name is never
+  dumped into the report.
 - **A system that is neither Windows nor Linux** (macOS): H6 only reads processes and sockets on those two.
   `-SO-NO-SOPORTADO` (INFO, `sin_concluir`): nothing is observed and no canary is sent, even with `egress.pids`; run
   MRRobotIA on Windows, Linux, WSL or inside the server's container.

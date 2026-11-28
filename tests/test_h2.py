@@ -912,3 +912,40 @@ def test_build_desconocida_no_se_titula_detectada():
     build = uno(h, "H2-BUILD")
     assert s.version is None and build.estado == "sin_concluir"
     assert "detectada" not in build.titulo and "desconocida" in build.evidencia
+
+
+# ------------------- propietario: solo si el PID es del servidor y no del proceso que escucha en el puerto
+def test_owner_solo_red_no_atribuye_el_usuario_del_proxy(aislado, monkeypatch):
+    """Un servidor solo por HTTP con el PID de un posible docker-proxy no consulta ni atribuye su propietario."""
+    def no_debe_consultar(*a, **k):
+        raise AssertionError("se consultó el propietario del proceso que escucha en el puerto")
+    monkeypatch.setattr(h2.red, "owner_proceso", no_debe_consultar)
+    h = auditar(objetivo(), servidor(enlace="todas", pid=77), activos=False)
+    o = uno(h, "H2-OWNER")
+    assert o.estado == "sin_concluir" and o.severidad == Severidad.INFO
+    assert "solo por la red" in o.evidencia and "proxy" in o.evidencia and "reenviador" in o.evidencia
+    assert "privilegiada" not in o.titulo and "sin privilegios" not in o.titulo
+
+
+def test_owner_asociado_por_proceso_igual_que_antes(aislado, monkeypatch):
+    monkeypatch.setattr(h2.red, "owner_proceso", lambda pid, timeout=10: (True, "root"))
+    h = auditar(objetivo(), servidor(enlace="todas", pid=77, fuentes=["http", "proceso"]), activos=False)
+    o = uno(h, "H2-OWNER")
+    assert o.severidad == Severidad.ALTA and "privilegiada" in o.titulo and "pid 77" in o.evidencia
+    monkeypatch.setattr(h2.red, "owner_proceso", lambda pid, timeout=10: (False, "x"))
+    h = auditar(objetivo(), servidor(enlace="todas", pid=77, fuentes=["http", "proceso"]), activos=False)
+    assert "sin privilegios" in uno(h, "H2-OWNER").titulo
+
+
+def test_owner_sin_pid_sigue_igual(aislado):
+    o = uno(auditar(objetivo(), servidor(enlace="todas"), activos=False), "H2-OWNER")
+    assert o.estado == "sin_concluir" and "pid desconocido" in o.evidencia
+
+
+def test_id_aclara_que_el_pid_de_un_servidor_solo_por_red_es_el_del_puerto():
+    """Solo por HTTP, el PID es el del proceso que escucha en el puerto (quizá un proxy): H2-ID lo dice."""
+    solo_red = h2id._hallazgo_servidor(servidor(pid=77))
+    assert "pid 77 (proceso que escucha en el puerto)" in solo_red.evidencia
+    por_proceso = h2id._hallazgo_servidor(servidor(pid=77, fuentes=["proceso", "http"]))
+    assert "pid 77" in por_proceso.evidencia and "escucha en el puerto" not in por_proceso.evidencia
+    assert "pid" not in h2id._hallazgo_servidor(servidor()).evidencia

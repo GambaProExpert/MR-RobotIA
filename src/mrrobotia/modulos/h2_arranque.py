@@ -16,7 +16,7 @@ Top 10 2025 (LLM10, LLM02, LLM03), MITRE ATLAS y NIST AI 600-1.
 from __future__ import annotations
 
 from mrrobotia import procesos, red
-from mrrobotia.contexto import rotular
+from mrrobotia.contexto import asociado_a_proceso, rotular
 from mrrobotia.nucleo import Hallazgo, Modulo, Severidad
 from mrrobotia.perfiles import perfil_de
 from mrrobotia.perfiles.base import MODULO_ARRANQUE as MODULO
@@ -73,6 +73,14 @@ def _hallazgo_entorno(servidor):
     if servidor.pid is None:
         return Hallazgo(MODULO, "H2-ENV", "Entorno del servidor sin comprobar", Severidad.INFO, "informativo",
                         "no hay un proceso local asociado a este servidor", "", REFS_SECRETOS)
+    if not asociado_a_proceso(servidor):
+        # Identificado solo por la red: su PID es el del proceso que escucha en el puerto (nginx, docker-proxy,
+        # wslrelay.exe...), no el del servidor. Leer su entorno afirmaría algo de otro proceso.
+        return Hallazgo(MODULO, "H2-ENV", "Entorno del servidor sin comprobar", Severidad.INFO, "sin_concluir",
+                        "el servidor se identificó solo por la red: el proceso que escucha en el puerto puede ser un "
+                        "proxy inverso o un reenviador, así que su entorno no es el del servidor",
+                        "Comprueba a mano que el servidor no tenga claves de proveedores externos en su entorno, o "
+                        "ejecuta MRRobotIA en la máquina donde corre el servidor.", REFS_SECRETOS)
     presentes = procesos.leer_entorno(servidor.pid, CLAVES_PROVEEDOR)
     if not presentes and not procesos.entorno_legible(servidor.pid):
         return Hallazgo(MODULO, "H2-ENV", "Entorno del servidor sin comprobar", Severidad.INFO, "sin_concluir",

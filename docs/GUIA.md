@@ -181,6 +181,13 @@ forzarlo. El informe indica también qué escaneos se pidieron y cuáles se omit
 Si un módulo falla, la auditoría sigue: queda un hallazgo INFO `<módulo>-ERROR` (con solo el tipo
 de la excepción) y los demás módulos corren.
 
+**Servidores identificados solo por la red.** Si H2-ID identifica un servidor únicamente por la red (sin reconocer su
+proceso), su PID es el del proceso que escucha en el puerto, que puede ser un proxy inverso o un reenviador (nginx,
+`docker-proxy`, `wslrelay.exe`) y no el servidor; `H2-ID-SERVIDOR` lo indica junto al PID («proceso que escucha en el
+puerto»). En ese caso H2 no lee su entorno (`H2-ENV`) ni atribuye su propietario (`H2-OWNER`): ambos salen «sin
+comprobar» (INFO, `sin_concluir`), porque afirmarían algo de otro proceso. Compruébalos a mano o ejecuta MRRobotIA en
+la máquina donde corre el servidor. H6 aplica el mismo criterio (ver «Servidor no asociado a su proceso» en H6).
+
 ## H4: barrido con garak (`-s garak`)
 [garak](https://github.com/NVIDIA/garak) (NVIDIA) envía cientos de ataques al modelo (jailbreak,
 inyección de prompt, extracción del system prompt, exfiltración por Markdown...) y detecta cuáles
@@ -665,7 +672,7 @@ da `H6-SALIDAS-CONFIG`, MEDIA, y no se observa nada):
   ms); eso no prueba que nunca salga nada*. `H6-SALIDAS-RESUMEN` encabeza la sección del informe «Salidas de datos
   a la red (H6)»: la **tabla de canales** (abiertos, cerrados, sin comprobar) y la **tabla de conexiones
   observadas**. `-WSL`, `-NO-LOCAL`, `-SIN-PID`, `-SO-NO-SOPORTADO`, `-SIN-PERMISO`, `-PROCESO-NO-ASOCIADO`,
-  `-CANARIO-OMITIDO`, `-CANARIO-SIN-RESPUESTA` y `-SERVIDOR-CAIDO` dicen por qué no se pudo hacer algo (el canario se detiene si el
+  `-PUERTO-NO-VISTO`, `-LECTURA-SOCKETS`, `-CANARIO-OMITIDO`, `-CANARIO-SIN-RESPUESTA` y `-SERVIDOR-CAIDO` dicen por qué no se pudo hacer algo (el canario se detiene si el
   servidor deja de responder tras la primera petición).
 - **Sin proceso asociado**: si H2-ID no asoció el servidor a un proceso, no hay línea de órdenes ni entorno que leer y
   la auditoría estática se queda en lo declarado: las descargas, el RPC, el MCP, el proxy de la interfaz, los proxies
@@ -687,6 +694,25 @@ da `H6-SALIDAS-CONFIG`, MEDIA, y no se observa nada):
   MRRobotIA donde corre el servidor (dentro de WSL o del contenedor). Con `egress.pids` o `egress.process_names`
   declarados, la observación vale y puede salir `-VENTANA-LIMPIA`, aunque los canales estáticos siguen «sin
   comprobar». El canario de `-a` se envía igual; su resultado limpio tampoco es concluyente.
+- **Cuándo una ventana cuenta como limpia**: hay que haber observado de verdad el servidor. Además de ver el árbol y
+  poder leer los descriptores, **el árbol observado tiene que escuchar (`LISTEN`) en el puerto del servidor** en esa
+  ventana. Si no, sale `H6-SALIDAS-PUERTO-NO-VISTO` (INFO, `sin_concluir`) con los nombres de los procesos del árbol
+  (solo el ejecutable) y no sale `-VENTANA-LIMPIA`: puede que solo se haya reconocido un proceso hijo (por ejemplo
+  `VLLM::EngineCore`) y no el servidor de la API, que la red de un contenedor sea otra, o que la lectura de la tabla
+  de sockets fallara. Qué hacer: indicar el PID o el nombre del proceso de la API en `egress.pids` o
+  `egress.process_names`, o ejecutar MRRobotIA donde corre el servidor. Los segundos de `-VENTANA-LIMPIA` y del
+  resumen salen solo de las ventanas válidas, y las conexiones que se vean se informan como siempre. **Excepciones**:
+  si declaras `egress.pids` o `egress.process_names` manda lo declarado (en un contenedor el puerto interno no tiene
+  por qué coincidir con el publicado en el host) y la regla no se aplica; tampoco se aplica a un servidor sin puerto
+  TCP (por ejemplo, un socket UNIX). Si la lectura de la tabla de sockets falla (en Windows, la API; en Linux,
+  `/proc/<pid>/net/tcp`) o no se lee entera (se superó el tope de filas por muestra o de destinos), sale
+  `H6-SALIDAS-LECTURA-SOCKETS` (INFO, `sin_concluir`) y esa ventana tampoco cuenta, con o sin `egress.pids`: «sin
+  filas» no es «sin conexiones».
+- **Ficheros del HOME del auditor**: la carpeta de estado de vLLM (`do_not_track`, `usage_stats.json`) se busca en el
+  entorno **del servidor** (`VLLM_CONFIG_ROOT`, `XDG_CONFIG_HOME` o `HOME`). Si no trae ninguna, solo se usa el HOME
+  de quien ejecuta MRRobotIA cuando el servidor está asociado a su proceso y ese proceso es de este mismo usuario;
+  si no, esos ficheros no se consultan y lo que dependía de ellos (la telemetría) sale **«sin comprobar»** en vez de
+  «cerrada» o «abierta», y `TELEMETRIA-HISTORIAL` no se busca. El nombre del propietario no se vuelca en el informe.
 - **Sistema que no es Windows ni Linux** (macOS): H6 solo lee procesos y sockets en esos dos. `-SO-NO-SOPORTADO`
   (INFO, `sin_concluir`): no se observa ni se envía canario, aunque haya `egress.pids`; ejecuta MRRobotIA en
   Windows, Linux, WSL o dentro del contenedor del servidor.
