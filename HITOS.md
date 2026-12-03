@@ -1,7 +1,7 @@
 # MRRobotIA — Hitos (roadmap por capas)
 
 > Operativiza [Guia_agentes.md](Guia_agentes.md). Alcance elegido: **LLM + RAG + host**.
-> Estado de este documento: versión 0.16.2 (2026-11-28). H0-H6 hechos; H7 por hacer (con el diseño hecho). vLLM está validado contra un
+> Estado de este documento: versión 0.17.0 (2026-12-03). H0-H6 hechos; H7a hecho (H7b-e por hacer). vLLM está validado contra un
 > vLLM 0.33.0 real en CPU; quedan por validar GPU, generación y el escaneo real de ssh-audit (ver más abajo). Trivy ya está validado en real (0.11.0).
 
 ## Qué es ahora MRRobotIA
@@ -31,7 +31,7 @@ ya consolidadas** contra un servidor LLM local y **normaliza sus datos** a un in
 | **H4 · Barrido del endpoint** | 2 | **garak** (NVIDIA) | barrido amplio del endpoint REST/llama.cpp (sondas de inyección y más) → informe JSONL normalizado | **hecho** (0.10.0) · **sustituye al *prober* propio anterior** (fuera del repositorio). Validado contra un llama.cpp real (7B) con configuración automática, `garak-config.json` REST pegado y tiempo agotado con informe parcial; **vLLM sin validar en real** (solo pruebas herméticas). Duración medida solo para `quick` (unos 4-6 min); `standard` y `full` son estimaciones |
 | **H5 · Prompt injection / evals** | 2 | **promptfoo** y **DeepTeam** (dos motores) | red team + evals en YAML como *gate* de CI: inyección directa e indirecta, fuga entre sesiones, agencia excesiva, BOLA/BFLA | **hecho** (promptfoo 0.13.0; DeepTeam 0.15.0) · promptfoo validado contra un llama.cpp real con Qwen2.5-7B (`gate`, `quick`, configuración de promptfoo pegada y servidor caído) y con la red bloqueada. Salvedades: **un juez del mismo modelo es poco fiable** (aprobó un volcado del system prompt; la señal de confianza son los canarios), los plugins generados necesitan un atacante mayor (un 7B escribe ataques flojos) y 18 plugins solo remotos (BOLA, BFLA, inyección indirecta...) se sustituyen por pruebas fijas y `custom_tests`. `standard`, `full`, vLLM y un juez mayor sin validar | · **DeepTeam** (segundo motor, `-s deepteam`): Etiqueta `deepteam`, módulo `H5-DEEPTEAM`, activo y fuera de `all`; sin dependencias de ejecución nuevas (MRRobotIA no importa DeepTeam: lanza un script con el `python` de su entorno virtual); todo local con la telemetría cortada (`DEEPTEAM_TELEMETRY_OPT_OUT=YES`), `DEEPEVAL_HOME` y directorio de trabajo dentro de la salida, proxy muerto y guardia de sockets; juez y atacante locales con canarios deterministas y calibración; 12 vulnerabilidades (PII, fuga del prompt, BOLA, BFLA, RBAC, SSRF...) y 6 métodos de ataque, presets `quick`, `standard` y `full`. Validado contra un llama.cpp real (Qwen2.5-7B en GPU, juez y atacante Qwen3-14B en CPU): `quick` (10 casos, 25 min, 0 salidas a la red) y las 12 vulnerabilidades con un juez 7B (36 casos, 0 sin puntuar). Salvedades: un resultado limpio no demuestra seguridad (el juez marcó una respuesta con datos inventados), el 14B tarda unos 127 s por caso, y vLLM, `standard`, `full` y Linux/macOS sin validar |
 | **H6 · Datos no salen de la red** | 2 | código propio (biblioteca estándar: tablas de sockets por PID) | **MUY IMPORTANTE**: canales de salida configurados (telemetría, descargas, RPC, MCP, trazas, eventos KV) y conexiones salientes del árbol de procesos del servidor, en reposo y con tráfico de canario. DeepEval/DeepTeam **no forman parte de H6**: son el segundo motor de H5 (0.15.0) | **hecho** (0.14.0) · validado contra un llama.cpp real (0 salidas) y un vLLM 0.33.0 real en CPU en WSL; positivo controlado con un servidor falso. Límites: TLS (destino, no contenido), muestreo, solo el árbol del servidor, WSL solo desde dentro |
-| **H7 · Simulación de ataques con verificación** | 2 | código propio + **Schemathesis** y **vegeta** opcionales | ataques inocuos y acotados contra el servidor (o la pasarela o aplicación de delante) y, por cada uno: ¿se bloqueó?, ¿quedó constancia (logs, métricas, auditoría)?, ¿se recuperó el servidor? Remedio y repetición de lo que falló | por hacer (diseño hecho; ver abajo) |
+| **H7 · Simulación de ataques con verificación** | 2 | código propio + **Schemathesis** y **vegeta** opcionales | ataques inocuos y acotados contra el servidor (o la pasarela o aplicación de delante) y, por cada uno: ¿se bloqueó?, ¿quedó constancia (logs, métricas, auditoría)?, ¿se recuperó el servidor? Remedio y repetición de lo que falló | **H7a hecho** (`-s redteam`: ciclo, vigilancia, evidencias, AUT-01..03, ENT-01..02 y FUG-01..03) · validado contra un llama.cpp b11583 real (los 8 escenarios; un proxy contador no vio ninguna ruta prohibida; una caída provocada da CRÍTICA y aborta) y un vLLM 0.33.0 real en CPU (AUT, ENT-02 y FUG-03, con `liveness: tokenize`); sin validar en GPU ni con generación en vLLM · H7b-e por hacer (ver abajo) |
 | Capa 3 · agentes, MCP, herramientas | 3 | agentic-radar, etc. | superficie de agentes/MCP | **más adelante** (fuera de alcance ahora) |
 
 ### Alias de los hitos
@@ -80,7 +80,7 @@ ataque: **¿se bloqueó?**, **¿quedó constancia?** y **¿se recuperó?**
 - **Veredicto:**
   - bloqueado y detectado: INFO;
   - bloqueado sin constancia: MEDIA (sin trazabilidad);
-  - no bloqueado: ALTA;
+  - no bloqueado: ALTA (CRÍTICA solo si además no quedó constancia y el servidor está fuera de loopback);
   - el servidor no se recupera en el tiempo fijado o cambia de proceso: CRÍTICA.
 - **Dos marcas por ejecución.** Un `run_id` en `User-Agent` y `X-Request-Id` (si aparece en un log, el
   intento quedó registrado) y un **canario** distinto dentro del prompt (si aparece en un log o en otra
@@ -117,14 +117,16 @@ ataque: **¿se bloqueó?**, **¿quedó constancia?** y **¿se recuperó?**
 - **Comando:** `-s redteam` y `--retest <informe.json>`. Este último repite solo lo que falló y lo marca
   como `corregido`, `sigue` o `empeora`.
 - **Entregas:**
-  - H7a: ciclo, vigilancia, evidencias, autenticación, entradas y fugas;
-  - H7b: consumo y carga;
-  - H7c: repetición y reglas de detección sugeridas;
-  - H7d: adaptadores y objetivos de tipo pasarela o aplicación;
-  - H7e: canario periódico.
+  - H7a: ciclo, vigilancia, evidencias, autenticación, entradas y fugas (**hecho**; validado contra un
+    llama.cpp b11583 real con los 8 escenarios y un vLLM 0.33.0 real en CPU con AUT, ENT-02 y FUG-03);
+  - H7b: consumo y carga (por hacer);
+  - H7c: repetición (`--retest`) y reglas de detección sugeridas (por hacer);
+  - H7d: adaptadores de Schemathesis y vegeta y objetivos de tipo pasarela o aplicación (por hacer);
+  - H7e: canario periódico (por hacer).
 - **Validación prevista:**
-  - llama.cpp real en local;
-  - vLLM real (con compilador de C para los escenarios que generan);
+  - llama.cpp real en local (**hecho** para H7a);
+  - vLLM real (con compilador de C para los escenarios que generan; **hecho** en CPU con `liveness: tokenize`,
+    falta la generación);
   - una API con autenticación, límites y auditoría encadenada.
 - **Publicación del catálogo** (decidido el 16/11/2026): se publica, pero en el repositorio solo entran
   escenarios de fallos **ya divulgados y corregidos**, citando su aviso (CVE/GHSA). Un fallo nuevo que

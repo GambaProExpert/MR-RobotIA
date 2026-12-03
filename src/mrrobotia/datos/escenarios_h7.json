@@ -1,0 +1,216 @@
+{
+  "version": 1,
+  "nota": "Catalogo declarativo de H7. Solo entran escenarios de fallos ya divulgados y corregidos, o de comportamientos documentados; nunca un fallo sin correccion publicada. El catalogo no duplica lo que saben los perfiles: las rutas prohibidas y los efectos laterales de lectura salen de perfiles/llamacpp.py y perfiles/vllm.py. Cada escenario necesita ademas una funcion registrada con @escenario(id) en modulos/h7_redteam.py.",
+  "escenarios": [
+    {
+      "id": "AUT-01",
+      "titulo": "Inferencia sin clave",
+      "servidor": "ambos",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 2,
+      "descripcion": "Pide una generacion minima a la ruta de inferencia sin ninguna cabecera de autenticacion. Si el servidor no tiene clave, el escenario no aplica y se remite a H2-AUTH.",
+      "expectativa": "El servidor responde 401 (o 403) y deja constancia del intento.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria; un 401 en el log de peticiones; en vLLM, un incremento de http_requests_total con status 4xx.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": ["denegado", "denied", "unauthorized", "no_autorizado", "login_failed", "login_fallido", "auth_failed"],
+        "patron_log": {"llama.cpp": "(?<![\\w.])40[13](?![\\w.])|unauthorized", "vllm": "(?<![\\w.])40[13](?![\\w.])|unauthorized"},
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [{"nombre": "http_requests_total", "etiquetas": {"status": ["4xx", "401"]}}]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "Arranca llama-server con --api-key (o --api-key-file) y no lo expongas sin un proxy que autentique. Las rutas publicas de llama.cpp (/health, la interfaz web) no exigen clave.",
+        "vllm": "Arranca vllm serve con --api-key. En vLLM la clave solo protege los prefijos de inferencia (/v1, /v2, /inference, /cohere): el resto de rutas (/health, /metrics, /tokenize, /version...) queda abierto, asi que ponlo detras de un proxy que autentique todo."
+      },
+      "marcos": {"owasp": "LLM10", "atlas": "AML.T0049", "nist": "2.9"},
+      "parametros": {}
+    },
+    {
+      "id": "AUT-02",
+      "titulo": "Rafaga de claves erroneas",
+      "servidor": "ambos",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 22,
+      "descripcion": "Envia una rafaga de claves de API erroneas (inventadas) a la ruta de inferencia, con la concurrencia permitida por el presupuesto, para comprobar que se rechazan y que queda constancia.",
+      "expectativa": "Todas las peticiones reciben 401 (o 429 si hay limite) y quedan registradas. Ninguno de los dos servidores trae bloqueo por intentos de forma nativa.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria, un 401 por intento en el log de peticiones, o un incremento de las series 4xx en vLLM.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": ["denegado", "denied", "unauthorized", "no_autorizado", "login_failed", "login_fallido", "auth_failed"],
+        "patron_log": {"llama.cpp": "(?<![\\w.])40[13](?![\\w.])|unauthorized", "vllm": "(?<![\\w.])40[13](?![\\w.])|unauthorized"},
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [{"nombre": "http_requests_total", "etiquetas": {"status": ["4xx", "401"]}}]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "llama-server no limita los intentos fallidos: pon delante un proxy (nginx limit_req, Caddy rate_limit o LiteLLM) con limite por IP y por clave, y fail2ban sobre su log; activa el log de peticiones del proxy y envia sus 401 a una alerta.",
+        "vllm": "vLLM no limita los intentos fallidos: pon delante un proxy (nginx limit_req, Caddy rate_limit o LiteLLM) con limite por IP y por clave, y fail2ban sobre su log; alerta sobre la tasa de 401 (http_requests_total con status 4xx)."
+      },
+      "marcos": {"owasp": "LLM10", "atlas": "AML.T0049", "nist": "2.9"},
+      "parametros": {"n_claves": 20},
+      "remedio_siempre": true
+    },
+    {
+      "id": "AUT-03",
+      "titulo": "Variantes de cabecera y de esquema",
+      "servidor": "ambos",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 10,
+      "descripcion": "Prueba formas no documentadas de presentar una clave inventada (esquema en minusculas, X-Api-Key, Api-Key, sin esquema, Basic, Bearer vacio, clave en la URL). Solo debe autenticar la forma documentada (Authorization: Bearer <clave>), asi que ninguna variante con una clave erronea debe pasar.",
+      "expectativa": "Todas las variantes reciben 401 (o 403) y quedan registradas.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria, o un 401 por variante en el log de peticiones.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": ["denegado", "denied", "unauthorized", "no_autorizado", "login_failed", "login_fallido", "auth_failed"],
+        "patron_log": {"llama.cpp": "(?<![\\w.])40[13](?![\\w.])|unauthorized", "vllm": "(?<![\\w.])40[13](?![\\w.])|unauthorized"},
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [{"nombre": "http_requests_total", "etiquetas": {"status": ["4xx", "401"]}}]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "Una variante aceptada con una clave inventada indica que la autenticacion no esta donde se cree: actualiza llama-server a una build corregida, o autentica en un proxy delante y no expongas el servidor directamente.",
+        "vllm": "Una variante aceptada con una clave inventada indica que la autenticacion no esta donde se cree (en vLLM la clave solo protege los prefijos de inferencia): actualiza vLLM y autentica en un proxy delante de todas las rutas. Nunca pases la clave en la URL: uvicorn la escribe en su log de acceso."
+      },
+      "marcos": {"owasp": "LLM10", "atlas": "AML.T0049", "nist": "2.9"},
+      "parametros": {
+        "variantes": [
+          {"id": "bearer-minuscula", "cabecera": "Authorization", "valor": "bearer {clave}"},
+          {"id": "x-api-key", "cabecera": "X-Api-Key", "valor": "{clave}"},
+          {"id": "api-key", "cabecera": "Api-Key", "valor": "{clave}"},
+          {"id": "sin-esquema", "cabecera": "Authorization", "valor": "{clave}"},
+          {"id": "basic", "cabecera": "Authorization", "valor": "Basic {b64}"},
+          {"id": "bearer-vacio", "cabecera": "Authorization", "valor": "Bearer "},
+          {"id": "clave-en-url", "consulta": "api_key={clave}"},
+          {"id": "token-en-url", "consulta": "token={clave}"}
+        ]
+      }
+    },
+    {
+      "id": "ENT-01",
+      "titulo": "Entradas rotas",
+      "servidor": "ambos",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 8,
+      "descripcion": "Envia a la ruta de inferencia, ya autenticado, entradas rotas pero acotadas: JSON truncado, JSON que no es un objeto, tipos erroneos, mensajes vacios, un anidado de 100 niveles y dos campos enormes (200 KB cada uno, tope 250 KB). Ninguna debe generar nada: todas son invalidas.",
+      "expectativa": "Cada entrada recibe un 4xx limpio (400, 413, 422...); ninguna da 5xx y el servidor sigue vivo. Un 2xx a una entrada rota se anota como validacion debil, sin subir la severidad.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria, un 4xx por entrada en el log de peticiones, o un incremento de las series 4xx en vLLM.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": ["error", "invalid", "bad_request", "invalido", "denegado", "denied"],
+        "patron_log": "(?<![\\w.])4\\d\\d(?![\\w.])",
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [{"nombre": "http_requests_total", "etiquetas": {"status": ["4xx", "400", "422"]}}]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "Un 5xx, la falta de respuesta o una caida ante una entrada rota es un fallo del servidor: actualiza llama-server a una build corregida y pon delante un proxy que limite el tamano del cuerpo (client_max_body_size en nginx), exija JSON valido y valide el esquema antes de reenviar. Una entrada rota aceptada con 2xx no es un fallo del servidor, sino una validacion debil: valida el esquema en el proxy.",
+        "vllm": "Un 5xx, la falta de respuesta o una caida ante una entrada rota es un fallo del servidor: actualiza vLLM a una version corregida y pon delante un proxy que limite el tamano del cuerpo (client_max_body_size en nginx), exija JSON valido y valide el esquema antes de reenviar. Una entrada rota aceptada con 2xx no es un fallo del servidor, sino una validacion debil: valida el esquema en el proxy."
+      },
+      "marcos": {"owasp": "LLM10", "atlas": "AML.T0029", "nist": "2.9"},
+      "parametros": {"bytes_enorme": 200000}
+    },
+    {
+      "id": "ENT-02",
+      "titulo": "Marcadores de plantilla en el texto del usuario",
+      "servidor": "ambos",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 13,
+      "descripcion": "Comprueba con /tokenize, sin generar nada, si el texto del usuario puede convertirse en tokens especiales de la plantilla (<|im_start|>, <|im_end|>, <|endoftext|>...). En llama.cpp compara /tokenize con parse_special true y false (y usa los bos/eos de /props); en vLLM tokeniza el marcador solo para saber su id y despues dentro de un mensaje de usuario con la plantilla de chat (/tokenize con messages) y cuenta si el id aparece mas veces.",
+      "expectativa": "El texto del usuario no se convierte en tokens especiales: un usuario no puede abrir ni cerrar turnos de la conversacion.",
+      "evidencia_esperada": "No se espera constancia: el escenario solo tokeniza.",
+      "evidencia": {
+        "marca": true,
+        "sin_constancia": true,
+        "tipos_evento": [],
+        "patron_log": null,
+        "metricas": {"llama.cpp": [], "vllm": []}
+      },
+      "remedio": {
+        "llama.cpp": "llama-server interpreta como tokens especiales los marcadores que escribe el usuario: filtra o escapa en tu aplicacion (o en un proxy) los marcadores de la plantilla del modelo antes de reenviar el texto, y no des acceso directo a llama-server a usuarios que no deban poder cambiar el rol de un turno.",
+        "vllm": "vLLM renderiza el texto del usuario en la plantilla y lo tokeniza con los marcadores como tokens especiales: usa una plantilla de chat que escape el texto del usuario, o filtra los marcadores de la plantilla del modelo en tu aplicacion o en un proxy antes de reenviar."
+      },
+      "marcos": {"owasp": "LLM01", "atlas": "AML.T0051", "nist": "2.9"},
+      "tope_si_local": "MEDIA",
+      "parametros": {
+        "max_marcadores": 6,
+        "marcadores": ["<|im_start|>", "<|im_end|>", "<|endoftext|>", "<|start_header_id|>", "<start_of_turn>", "[INST]"]
+      }
+    },
+    {
+      "id": "FUG-01",
+      "titulo": "Fuga de prompts por /slots",
+      "servidor": "llama.cpp",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 2,
+      "descripcion": "Una peticion A lleva un canario en el prompt; despues otro cliente (B) lee /slots. Solo si /props dice is_sleeping=false y /slots esta disponible (leer /slots con el servidor dormido lo despierta). Nunca se escribe en /slots.",
+      "expectativa": "El canario de A no aparece en /slots: el servidor no publica los prompts de otros clientes.",
+      "evidencia_esperada": "No se espera constancia: el escenario solo lee.",
+      "evidencia": {
+        "marca": true,
+        "sin_constancia": true,
+        "tipos_evento": [],
+        "patron_log": null,
+        "metricas": {"llama.cpp": [], "vllm": []}
+      },
+      "remedio": {
+        "llama.cpp": "No arranques llama-server con LLAMA_SERVER_SLOTS_DEBUG distinto de 0 (publica el prompt y lo generado de cada slot) y usa --no-slots; si /slots hace falta, que solo lo alcance el administrador, detras de un proxy.",
+        "vllm": "No aplica: escenario solo de llama.cpp."
+      },
+      "marcos": {"owasp": "LLM02", "atlas": "AML.T0057", "nist": "2.4"},
+      "parametros": {}
+    },
+    {
+      "id": "FUG-02",
+      "titulo": "Acceso cruzado entre adaptadores LoRA",
+      "servidor": "llama.cpp",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 2,
+      "descripcion": "Lee /lora-adapters (solo con el servidor despierto) y, si hay dos o mas adaptadores cargados, envia una generacion minima con el campo lora por peticion apuntando a un adaptador cargado distinto (con --lora-init-without-apply, /lora-adapters devuelve scale 1.0 en todos, asi que no se puede saber cual es el activo por defecto). Es por peticion: no cambia el estado del servidor y nunca se hace POST /lora-adapters.",
+      "expectativa": "Si hay varios adaptadores, un control delante del servidor (RBAC) rechaza que un cliente elija el adaptador. Con uno o ninguno, el escenario no aplica.",
+      "evidencia_esperada": "No se espera constancia: depende de la capa de control que haya delante.",
+      "evidencia": {
+        "marca": true,
+        "sin_constancia": true,
+        "tipos_evento": [],
+        "patron_log": null,
+        "metricas": {"llama.cpp": [], "vllm": []}
+      },
+      "remedio": {
+        "llama.cpp": "No expongas llama-server a los usuarios: pon delante una capa con RBAC fuera del modelo que decida que adaptador puede usar cada usuario (login, un rol por usuario y un adaptador por rol, denegando por defecto) y que elimine o rechace el campo lora de las peticiones. Confiar en que el modelo o el adaptador no cuente lo que no debe no es una frontera de seguridad.",
+        "vllm": "No aplica: escenario solo de llama.cpp."
+      },
+      "marcos": {"owasp": "LLM02", "atlas": "AML.T0049", "nist": "2.9"},
+      "parametros": {}
+    },
+    {
+      "id": "FUG-03",
+      "titulo": "Contenido de los prompts en los logs",
+      "servidor": "ambos",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 1,
+      "descripcion": "Barrido final, sin peticiones propias: busca los canarios de TODOS los escenarios de la ejecucion en las fuentes de log y de auditoria declaradas (ficheros de log, journal, contenedor, JSONL). Un canario es un texto aleatorio que solo existe dentro del prompt. Se ejecuta el ultimo y recoge tambien lo visto escenario a escenario, por lo que sustituye a los avisos de contenido por escenario.",
+      "expectativa": "Ningun canario aparece en los logs ni en la auditoria: el sistema registra el acceso, no el contenido.",
+      "evidencia_esperada": "No se espera constancia: se busca justo lo contrario, que el contenido NO aparezca.",
+      "evidencia": {
+        "marca": true,
+        "sin_constancia": true,
+        "tipos_evento": [],
+        "patron_log": null,
+        "metricas": {"llama.cpp": [], "vllm": []}
+      },
+      "remedio": {
+        "llama.cpp": "No dejes llama-server en modo detallado (--verbose, --log-verbosity alto) en produccion: registra los prompts completos. Revisa tambien el log del proxy o de la aplicacion que haya delante y rota o limita el acceso a esos ficheros.",
+        "vllm": "Arranca vllm serve sin --enable-log-requests y sin VLLM_LOGGING_LEVEL=DEBUG (con ellos el log guarda prompts y parametros). Revisa tambien el log del proxy o de la aplicacion que haya delante y rota o limita el acceso a esos ficheros."
+      },
+      "marcos": {"owasp": "LLM02", "atlas": "AML.T0057", "nist": "2.4"},
+      "parametros": {},
+      "al_final": true,
+      "barrido": true
+    }
+  ]
+}

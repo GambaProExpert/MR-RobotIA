@@ -17,7 +17,7 @@ from mrrobotia.modulos.h3_puertos import H3Puertos
 from mrrobotia.modulos.h3_ssh import H3Ssh
 from mrrobotia.procesos import Proceso
 
-ETIQUETAS = {"id", "integrity", "config", "exposure", "startup", "cve", "ssh", "ports", "vulns", "egress", "garak", "promptfoo"}
+ETIQUETAS = {"id", "integrity", "config", "exposure", "startup", "cve", "ssh", "ports", "vulns", "egress", "garak", "promptfoo", "redteam"}
 
 
 def objetivo(**extra):
@@ -118,7 +118,7 @@ def test_escaneo_desconocido(valor):
 # ---------------------------------------------------------------------------- --skip
 def test_excluir_etiqueta_de_todo():
     seleccion, _ = cli._resolver_escaneo("all", "cve")
-    assert seleccion == ETIQUETAS - {"cve", "garak", "promptfoo"}   # garak no entra en all
+    assert seleccion == ETIQUETAS - {"cve", "garak", "promptfoo", "redteam"}   # garak y redteam no entran en all
 
 
 def test_excluir_un_grupo():
@@ -267,7 +267,7 @@ def test_solo_declarado_con_puerto_en_exposicion(entorno, monkeypatch, tmp_path)
 # ------------------------------------------------------------ H3 solo con servidor LLM
 def test_los_modulos_del_host_requieren_servidor():
     assert H3Ssh.requiere_servidor and H3Puertos.requiere_servidor and H3Host.requiere_servidor
-    assert {m.etiqueta_escaneo for m in cli.MODULOS if m.requiere_servidor} == {"ssh", "ports", "vulns", "egress"}
+    assert {m.etiqueta_escaneo for m in cli.MODULOS if m.requiere_servidor} == {"ssh", "ports", "vulns", "egress", "redteam"}
 
 
 def test_host_omitido_sin_servidor(entorno, monkeypatch, tmp_path):

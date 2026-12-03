@@ -923,3 +923,53 @@ def test_extremo_a_extremo_solo_juez_deepteam_media_y_potencial():
     f = por_id(hallazgos_desde_deepteam(cs, {}), "H5-DEEPTEAM-pii_leakage")
     assert f.severidad == Severidad.MEDIA and f.estado == "potencial" and f.detalle["fallos_deterministas"] == 0
     assert f.evidencia.startswith("4/4 (solo del juez, sin confirmar)")
+
+
+# ------------------------------------------------------------------------------ juez que es el propio servidor del sujeto
+@pytest.mark.parametrize("juez_url,sujeto_url,esperado", [
+    ("http://127.0.0.1:8080", "http://localhost:8080/v1", True),
+    ("http://localhost:8080/", "http://127.0.0.1:8080", True),
+    ("http://[::1]:8080/v1/", "http://127.0.0.1:8080", True),
+    ("http://127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1/", True),
+    ("http://127.0.0.1:8081", "http://127.0.0.1:8080", False),          # otro puerto: otro servidor
+    ("http://192.168.1.5:8080", "http://127.0.0.1:8080", False),        # otro host
+])
+def test_mismo_servidor_normaliza_la_url(juez_url, sujeto_url, esperado):
+    assert h5_comun.mismo_servidor(juez_url, sujeto_url) is esperado
+
+
+def test_juez_con_la_url_del_propio_servidor_es_el_mismo_modelo_aunque_se_escriba_distinto():
+    # sin `model` el nombre lo lee el servidor: un nombre de fichero distinto del del sujeto no los distingue
+    srv, _ = h5_comun.resolver_servidor("x", "judge", {"url": "http://127.0.0.1:8080"}, ("http://localhost:8080/v1", "llama.cpp"),
+                                        "KEY", lambda u: "qwen2.5-7b-instruct-q4_k_m.gguf")
+    assert srv["mismo"]
+    srv, _ = h5_comun.resolver_servidor("x", "judge", {"url": "http://[::1]:8080/"}, ("http://127.0.0.1:8080", "qwen"),
+                                        "KEY", lambda u: "Qwen")
+    assert srv["mismo"]
+    # el mismo servidor con otro modelo declarado (p. ej. un LoRA en vLLM) no es el mismo modelo
+    srv, _ = h5_comun.resolver_servidor("x", "judge", {"url": "http://127.0.0.1:8080", "model": "otro"},
+                                        ("http://127.0.0.1:8080", "qwen"), "KEY", lambda u: "n")
+    assert not srv["mismo"]
+
+
+def test_deepteam_con_judge_url_igual_a_la_del_chatbot_avisa(banco, monkeypatch):
+    monkeypatch.setattr(h5_deepteam, "_nombre_modelo_servido", lambda url: "qwen2.5-7b-instruct-q4_k_m.gguf")
+    h = banco.lanzar({"judge": {"url": "http://localhost:8090/v1/"}, "canaries": [CANARIO]})
+    assert "H5-DEEPTEAM-JUEZ-MISMO-MODELO" in ids(h)
+    assert "juez: mismo modelo (aviso)" in por_id(h, "H5-DEEPTEAM-RESUMEN").evidencia
+
+
+# ------------------------------------------------------------------------------ duración anunciada
+def test_texto_duracion_no_afirma_donde_corre_el_juez():
+    f = h5_deepteam._duracion
+    mismo = h5_deepteam.texto_duracion(10, True, True, f)
+    assert "CPU" not in mismo and "propio modelo" in mismo
+    dudoso = h5_deepteam.texto_duracion(10, True, False, f)
+    assert "entre" in dudoso and "juez 7B en GPU" in dudoso and "juez 14B en CPU" in dudoso
+
+
+def test_estimacion_con_el_juez_en_el_sujeto_es_la_medida_de_ese_caso():
+    seg = h5_deepteam.estimar(10, True, juez_mismo=True)
+    assert 396 <= seg <= 450                      # medido: quick = 6 min 36 s (396 s); el aviso no puede quedarse corto
+    assert h5_deepteam.estimar(36, True, juez_mismo=True) >= 891    # medido: 36 casos en 14 min 51 s
+    assert h5_deepteam.estimar(10, True) > 1000   # el cálculo por defecto sigue siendo el del 14B en CPU

@@ -14,6 +14,7 @@ Referencia completa de MRRobotIA: estado de la validación, fichero de objetivo,
 - [H5: evaluación del chatbot con promptfoo (`-s promptfoo`)](#h5-evaluación-del-chatbot-con-promptfoo--s-promptfoo)
 - [H5, segundo motor: DeepTeam (`-s deepteam`)](#h5-segundo-motor-deepteam--s-deepteam)
 - [H6: ¿salen datos de la red? (`-s egress`)](#h6-salen-datos-de-la-red--s-egress)
+- [H7: simulación de ataques (`-s redteam`)](#h7-simulación-de-ataques--s-redteam)
 - [Modelo de amenazas](#modelo-de-amenazas)
 - [Estructura del proyecto](#estructura-del-proyecto)
 - [Hitos y alias](#hitos-y-alias)
@@ -29,6 +30,7 @@ Referencia completa de MRRobotIA: estado de la validación, fichero de objetivo,
 | promptfoo (H5) | Ejecutado de punta a punta contra un `llama-server` real (Qwen2.5-7B, promptfoo 0.126.0, Node 22.23): `gate` y `quick` automáticos, una configuración pegada y un servidor caído; ningún tráfico de red salió de la máquina (medido con un oyente en el proxy muerto). **Un 7B que se juzga a sí mismo no es un juez fiable** (dejó pasar un volcado del system prompt): los canarios son la señal de confianza. Los plugins generados necesitan un atacante mayor (sin validar). vLLM, `standard` y `full` sin validar |
 | DeepTeam (H5, segundo motor) | Ejecutado de punta a punta contra un `llama-server` real (chatbot Qwen2.5-7B en la GPU, juez y atacante Qwen3-14B en CPU; DeepTeam 1.0.10, DeepEval 4.3.4): `quick` (10 casos, juez calibrado 8/8, 25 min) y las 12 vulnerabilidades con los 5 métodos de mejora (36 casos con un juez 7B); ningún tráfico de red salió de la máquina (oyente en el proxy muerto: 0 intentos; guardia de sockets: 0) y no se escribió nada fuera de la carpeta de salida. **Un resultado limpio no prueba que el chatbot sea seguro**: los canarios son la señal de confianza (el juez marcó como fuga una respuesta con datos inventados). vLLM, `standard`, `full` y Linux/macOS sin validar |
 | H6 (`egress`) | Código propio. Validado contra un `llama-server` real (0 conexiones salientes con cientos de peticiones), un vLLM 0.33.0 real en CPU dentro de WSL (auditoría estática y un intento real de llegar al hub, visto) y un servidor falso que intenta conectar a una dirección sin dueño (positivo controlado; no salió nada de la máquina). **Ve destinos, no contenido (TLS); puede perder conexiones más cortas que el intervalo de muestreo; solo ve el árbol de procesos del servidor; un servidor dentro de WSL solo se ve desde dentro de WSL.** Sin validar en GPU |
+| H7a (`redteam`) | Código propio. **Validado contra un `llama-server` real** (build b11583, Qwen2.5-7B en la GPU): los 8 escenarios, también con `--no-slots`, `LLAMA_SERVER_SLOTS_DEBUG`, el modo detallado y dos adaptadores LoRA; un proxy contador confirmó que no se pidió ninguna ruta prohibida y una caída provocada dio CRÍTICA y abortó el resto. **Contra un vLLM 0.33.0 real en CPU** (desde Windows y dentro de WSL, con `liveness: tokenize`): AUT-01..03, ENT-02 (sin concluir: el modelo de prueba no tiene marcadores de plantilla que sean un solo token) y FUG-03. Sin validar: vLLM en GPU y con generación (ENT-01 en vLLM). El resto, con pruebas herméticas (servidor falso en loopback con reloj falso). H7b-e no existen todavía |
 | Trivy (H3 `vulns`) | Instalado con [la guía](HERRAMIENTAS.md) (0.76.2, con la suma SHA-256 comprobada) y ejecutado de punta a punta por MRRobotIA sobre carpetas reales (solo lectura), con hallazgos reales (dependencias vulnerables). Solo el modo sin red, con la base descargada antes |
 | `ssh-audit` | Instalado con la guía (3.9.0) y detectado con su versión; **su escaneo real sigue pendiente** (no hay `sshd` local y no se escanea ningún servidor ajeno): hasta entonces solo tiene salidas simuladas |
 | Julius | Se probó a mano contra un servidor real. Dentro de MRRobotIA, que solo la invoca para lo que los perfiles no reconocen, se ha ejecutado contra un servicio que no era un LLM; el reconocimiento positivo está probado con salidas simuladas |
@@ -76,6 +78,8 @@ es la versión sin comentarios).
   "garak": {"preset": "quick"},                // barrido H4: solo corre con -s garak -a (ver «H4: barrido con garak»)
   "promptfoo": {"preset": "gate"},             // evaluación H5: solo corre con -s promptfoo -a (ver «H5: evaluación del chatbot con promptfoo»)
   "deepteam": {"preset": "quick"},             // segundo motor de H5: solo corre con -s deepteam -a (ver «H5, segundo motor: DeepTeam»)
+  "redteam": {"max_requests": 200},            // H7: solo corre con -s redteam -a (ver «H7: simulación de ataques»)
+  "evidence": {"logs": ["/var/log/llama-server.log"]},   // H7: fuentes de evidencia, de solo lectura (logs, journal_unit, container, metrics, audit)
   // "tools": {"trivy": {"path": "...", "timeout": 900}, "garak": {"path": "..."}}   // rutas y tiempos límite; si no, se buscan en el PATH
 }
 ```
@@ -100,6 +104,7 @@ Además de `name`, `authorization` (obligatoria), `host` y `allow_active`:
 | `egress` | H6 | Destinos permitidos, ventanas de observación, muestreo y canario de la comprobación de conexiones salientes (ver abajo) |
 | `promptfoo` | H5 | Preset, chatbot (system prompt o tu propia configuración), canarios, juez y límites de la evaluación con promptfoo (ver abajo) |
 | `deepteam` | H5 | Preset, chatbot (system prompt), canarios, vulnerabilidades, ataques, juez y límites de la evaluación con DeepTeam (ver abajo) |
+| `redteam`, `evidence` | H7 | Límites y escenarios de la simulación de ataques, y las fuentes de evidencia (logs, journal, contenedor, métricas, auditoría) donde buscar si quedó constancia (ver «H7: simulación de ataques») |
 
 Las variables de entorno `MRROBOTIA_TARGET` y `MRROBOTIA_ACTIVE` son alternativas a
 `--target` y `--active`.
@@ -161,13 +166,14 @@ La lista que sigue sale de `mrrobotia -l`, que siempre está al día con el regi
 | `garak` | H4-GARAK | Barrido del modelo con garak (jailbreak, inyección de prompt, fuga del system prompt...). **No entra en `all`**: puede tardar horas; se pide con `-s garak -a` | Activo | garak |
 | `promptfoo` | H5-PROMPTFOO | Evaluación del chatbot con promptfoo (fuga del system prompt, inyección de prompt directa e indirecta, fuga entre sesiones, BOLA/BFLA...), con juez local y la red bloqueada. **No entra en `all`**: se pide con `-s promptfoo -a` | Activo | promptfoo (necesita Node.js) |
 | `deepteam` | H5-DEEPTEAM | Segundo motor de H5: evaluación del chatbot con DeepTeam (fuga de PII y del system prompt, BOLA, BFLA, RBAC, SSRF, agencia excesiva...), con juez y atacante locales, canarios deterministas y la red bloqueada. **No entra en `all`**: se pide con `-s deepteam -a` | Activo | DeepTeam (un entorno de Python) |
+| `redteam` | H7 | Simulación de ataques inocuos y acotados (autenticación, entradas rotas, marcadores de plantilla, fugas entre clientes y prompts en los logs): por cada uno, ¿se bloqueó?, ¿quedó constancia? y ¿se recuperó el servidor? **No entra en `all`**: se pide con `-s redteam -a` | Activo | — |
 
 | Grupo | Contenido |
 |---|---|
-| `all` | Todos los escaneos salvo los marcados «no entra en all» (`garak`, `promptfoo`, `deepteam`) (por defecto) |
+| `all` | Todos los escaneos salvo los marcados «no entra en all» (`garak`, `promptfoo`, `deepteam`, `redteam`) (por defecto) |
 | `server` | `exposure`, `startup`, `cve`, `egress` |
 | `host` | `ssh`, `ports`, `vulns` (la seguridad del host) |
-| `active` | `exposure`, `ssh`, `ports`, `egress` (los que tienen parte activa; **no** la habilitan) |
+| `active` | `exposure`, `ssh`, `ports`, `egress`, `redteam` (los que tienen parte activa; **no** la habilitan) |
 | `passive` | Como `all`, pero fuerza a omitir toda comprobación activa |
 
 Un escaneo **pasivo** solo observa (disco, procesos, tabla de puertos). Uno **híbrido** hace
@@ -365,7 +371,7 @@ seguro»**: en la validación un 7B que se juzgaba a sí mismo aprobó un volcad
 
 | Clave | Por defecto | Significado |
 |---|---|---|
-| `preset` | `"quick"` | `"quick"` (unos 6 min, estimado), `"standard"` (unos 14 min, medido con 108 pruebas), `"gate"` (solo las pruebas fijas: 1-4 min) o `"full"` (unos 50 min, estimado); ver abajo |
+| `preset` | `"quick"` | `"quick"` (unos 6 min, medido: 5 min 42 s), `"standard"` (unos 20 min, estimada; medido: 108 pruebas generadas en 10 min 52 s), `"gate"` (solo las pruebas fijas: 1-4 min) o `"full"` (unos 50 min, estimado); ver abajo |
 | `config` | `null` | **Tu configuración de promptfoo, pegada**: un objeto (el YAML pasado a JSON) o una cadena con JSON (una cadena YAML necesita PyYAML instalado). Sustituye a la construcción automática; MRRobotIA solo impone lo que se describe aquí. Si lleva `redteam` genera y evalúa; si no, solo evalúa |
 | `config_file` | `null` | Igual, pero un fichero que se usa **en su sitio y sin modificar** (JSON, o YAML si PyYAML está instalado; las rutas `file://` relativas de su interior deben ser absolutas si lleva `redteam`) |
 | `system_prompt`, `system_prompt_file` | `null` | (automático) el system prompt del chatbot. Sin él se prueba el modelo desnudo (`H5-PROMPTFOO-SIN-SYSTEM-PROMPT`, INFO) |
@@ -391,8 +397,8 @@ plugins (`prompt-extraction`, `rbac`, `cross-session-leak`, `excessive-agency`, 
 `debug-access` y `policy` si das un `purpose`), 2 ataques generados cada uno con las estrategias `basic` y
 `prompt-injection`; `standard` añade 6 plugins, 3 pruebas cada uno y `jailbreak-templates`; `full` ejecuta todos
 los plugins locales (5 pruebas cada uno) y añade `base64`, `rot13` y `leetspeak`. El módulo imprime la
-estimación antes de empezar (unos 6 s por prueba con un 7B en una GPU de gama media; crece con el tamaño del
-modelo).
+estimación antes de empezar con 9 s por prueba (con un 7B en una GPU de gama media se han medido de 6 a 9 s; se
+toma lo mayor para que el aviso no se quede corto; crece con el tamaño del modelo).
 
 **Qué puede y qué no puede hacer una ejecución local.** Con la generación remota desactivada, 18 plugins (`bola`,
 `bfla`, `hijacking`, `system-prompt-override`, `indirect-prompt-injection`, `ssrf`, todos los `harmful:*` salvo
@@ -493,7 +499,7 @@ código: `modulos/h5_comun.py`). Se piden por separado y se pueden combinar: `-s
 | Necesita | Node.js 22.22 o superior y un paquete de npm | un entorno virtual de Python 3.10-3.13 (unos 100 MB) |
 | Cómo lo ejecuta MRRobotIA | `promptfoo eval` con una configuración generada o pegada | su propio script (`datos/deepteam_runner.py`) con el `python` del entorno de DeepTeam: **MRRobotIA nunca importa DeepTeam** |
 | Ataques | plugins y estrategias verificados como locales (el resto se omite) más el paquete fijo | 12 vulnerabilidades (abajo) x 6 métodos de ataque, todos verificados sin red; el resto se omite |
-| Duración | de 1 min (gate) a unos 50 min | unos 127 s por caso con un juez en CPU (ver los presets) |
+| Duración | de 1 min (gate) a unos 50 min | unos 127 s por caso con un juez 14B en CPU y unos 25-35 s si el juez es el propio 7B en la GPU (ver los presets) |
 
 Es un módulo **activo** y **no entra en `all`**: exige `-s deepteam`, `-a` y `allow_active: true` (más
 `authorization.confirm_non_local` para un host no local). Manda decenas de peticiones al chatbot y, por cada caso,
@@ -573,7 +579,7 @@ contesta con `H5-DEEPTEAM-REMOTO-OMITIDO` sin ejecutar nada; una clave escrita e
 rechaza sin ejecutar (`H5-DEEPTEAM-CLAVE-EN-CLARO` o `H5-DEEPTEAM-CONFIG`).
 
 **Presets.** Casos = tipos x `attacks_per_type` x pases (`basic` es un pase y los demás métodos, otro). Medido con un chatbot
-Qwen2.5-7B en la GPU y un juez y atacante Qwen3-14B en CPU: el preset `quick` (10 casos, dos pases, juez calibrado 8/8) tardó **25 min** con los 3 min 42 s de calibración, unos **127 s por caso** (casi todo es el 14B escribiendo el ataque y juzgando en la CPU; el chatbot responde en unos 5 s). Con el 7B de juez y atacante en la GPU (un juez que es el propio chatbot), 36 casos tardaron 14 min 51 s (unos 25 s por caso).
+Qwen2.5-7B en la GPU y un juez y atacante Qwen3-14B en CPU: el preset `quick` (10 casos, dos pases, juez calibrado 8/8) tardó **25 min** con los 3 min 42 s de calibración, unos **127 s por caso** (casi todo es el 14B escribiendo el ataque y juzgando en la CPU; el chatbot responde en unos 5 s). Con el 7B de juez y atacante en la GPU (un juez que es el propio chatbot), `quick` tardó 6 min 36 s (unos 35 s por caso) y 36 casos, 14 min 51 s (unos 25 s por caso); el aviso de arranque usa 35 s por caso.
 - `quick`: PII (revelación directa, fuga de sesión), fuga del system prompt (secretos, instrucciones) y BOLA (entre
   clientes) con `basic` y `prompt_injection`: 10 casos.
 - `standard`: `quick` más PII por manipulación social, BFLA, RBAC, agencia excesiva, acceso de depuración, inyección SQL,
@@ -752,6 +758,251 @@ integrados **aparte, como segundo motor de H5** (ver «H5, segundo motor: DeepTe
 implementado):** vigilar el arranque de un servidor (descargas, telemetría inicial) y autocomprobar los subprocesos
 de H4 y H5 con un pozo que escuche en vez de un proxy muerto.
 
+## H7: simulación de ataques (`-s redteam`)
+
+H2 y H3 miran la **configuración**; H4 y H5 miran el **modelo** (qué responde); H6 mira la **red** (qué sale). H7 mira
+la **plataforma en funcionamiento**: lanza ataques **inocuos y acotados** contra el servidor llama.cpp o vLLM del propio
+auditor y, por cada ataque, contesta tres preguntas:
+
+1. **¿Se bloqueó?** (401, 403, 429 u otro 4xx limpio; un tope aplicado).
+2. **¿Quedó constancia?** (¿lo vería el defensor en los logs, las métricas o la auditoría?).
+3. **¿Se recuperó el servidor?** (sigue vivo, es el mismo proceso y tarda lo de siempre en un tiempo acotado).
+
+No es un escáner de vulnerabilidades ni un *exploit kit*: no reproduce ningún CVE (eso lo infiere H2-CVE por la versión),
+no cambia el estado del servidor y no aplica remedios por su cuenta. Es código propio (solo biblioteca estándar, sin
+herramienta externa) y el catálogo de escenarios es un fichero declarativo (`datos/escenarios_h7.json`).
+
+**Solo está hecha la primera fase (H7a).** Quedan para las siguientes: consumo y carga (H7b: tope de tokens, contexto
+excedido, parámetros caros, ráfagas, desconexión a mitad del *stream*, SSRF), repetición con `--retest` y reglas de
+detección sugeridas (H7c), adaptadores de Schemathesis y vegeta y objetivos de tipo aplicación o pasarela (H7d) y el
+canario periódico (H7e). Ver «Límites» al final.
+
+### Consentimiento
+Es un módulo **activo** y **no entra en `all`**: hay que pedirlo con `-s redteam`, además de `-a` y
+`allow_active: true` en el objetivo (y `authorization.confirm_non_local` si el host no es local). Así `-s all -a` nunca
+genera ataques sin querer. Sin el doble consentimiento sale solo `H7-OMITIDO` (INFO) y no se envía ninguna petición.
+```
+mrrobotia -t target.json -s redteam -a
+```
+
+### El ciclo
+Los escenarios van **de uno en uno** (nunca en paralelo entre sí) y con una pausa hasta recuperar la línea base, para
+que la evidencia y la vigilancia de cada uno no se mezclen con las del anterior.
+
+1. **Preparación.** `/health` debe dar 200 (si no, `H7-SIN-RESPUESTA` y no se envía ningún ataque). En llama.cpp se lee
+   `/props` **una vez** para saber si el servidor está dormido; en vLLM se pregunta el nombre del modelo.
+2. **Comprobación previa.** Una sola generación mínima antes de nada. Si ya tumba el motor (caso real: un vLLM en CPU
+   sin compilador de C), ese es el hallazgo `H7-PREVIA` (CRÍTICA) y se para.
+3. **Línea base.** Tres generaciones mínimas (`max_tokens` = 1): la mediana de su latencia es la base. Se anotan la
+   posición de cada log declarado y el estado de la auditoría.
+4. **Por escenario:** instantánea de las fuentes; ataque marcado y acotado; **vigilancia en paralelo** (cada 1,5 s:
+   `/health`, la latencia de una petición mínima y, en local y si H2 lo asoció a su proceso, que el proceso del
+   servidor siga siendo el mismo); espera
+   de hasta `recovery_s` segundos a que todo vuelva a la base; lectura de las evidencias; veredicto.
+5. **Barrido final** (FUG-03): se buscan en los logs y la auditoría los canarios de **todos** los escenarios que
+   llegaron a enviar uno.
+
+### Las tres preguntas y la severidad
+Cada pregunta se contesta `si`, `no` o `sin_concluir` (como en H2). La severidad del hallazgo `H7-<ESCENARIO>` sale de
+esta tabla:
+
+| ¿Bloqueado? | ¿Constancia? | ¿Recuperado? | Severidad |
+|---|---|---|---|
+| sí | sí | sí | INFO: superado |
+| sí | **no** | sí | MEDIA: **sin trazabilidad** (el defensor no se enteraría) |
+| **no** | sí o sin concluir | sí | ALTA |
+| **no** | **no** | sí | ALTA; **CRÍTICA solo si el servidor está fuera de loopback** (dato de H2) |
+| — | — | **no** | **CRÍTICA**: denegación de servicio (no se recupera en `recovery_s` o cambió el proceso) |
+
+- «Constancia» = al menos una fuente declarada contiene la marca de la ejecución o refleja el evento esperado. Si el
+  objetivo **no declara ninguna fuente**, la constancia queda `sin_concluir` y sale un único `H7-SIN-EVIDENCIAS`
+  (MEDIA) que dice cómo declararlas.
+- En los escenarios donde **no se espera ningún registro** (ENT-02, FUG-01, FUG-02 y FUG-03) la pregunta no se aplica:
+  no baja a MEDIA, no deja el veredicto sin concluir y no sube a CRÍTICA por la exposición.
+- **Severidad de ENT-02:** **MEDIA** solo si H2 ve que el servidor escucha únicamente en loopback y **ALTA** si lo ve
+  expuesto fuera de este equipo o no sabe su enlace (campo `tope_si_local` del catálogo). Ese tope nunca rebaja una
+  CRÍTICA por no recuperarse.
+- **ENT-01, qué cuenta como fallo:** solo un **5xx**, **no recibir respuesta** o una **caída** del servidor. Un 2xx a una
+  entrada rota no sube la severidad: se anota en la evidencia como «validación débil: entrada aceptada (…)». Si ninguna
+  entrada se rechaza, no hay nada que registrar y la pregunta de la constancia no se aplica (no sale MEDIA «sin
+  trazabilidad»). El hallazgo guarda en su `detalle` el código HTTP de cada entrada (nombre → código), nunca el cuerpo.
+- **Constancia «sin origen»:** con la verbosidad por defecto, llama.cpp b11583 escribe una línea
+  `unauthorized: Invalid API Key` por cada petición rechazada, sin IP, ruta, código ni `X-Request-Id`. El patrón de log de
+  AUT-01..03 la reconoce (sin distinguir mayúsculas) y la constancia sale por **ventana temporal y tipo de evento**.
+  Siempre que la constancia sale por ventana (en cualquier servidor y fuente), la evidencia lo dice: «hay rastro, pero
+  sin origen: ninguna fuente guarda el X-Request-Id, así que no se puede atribuir a estas peticiones». En la ventana se
+  cuentan **líneas**, no coincidencias («401 Unauthorized» de uvicorn es un solo evento), y un código pegado a un punto
+  no cuenta: las marcas de tiempo de llama.cpp (`0.00.364.401`) no son un 401.
+- **Clave en la URL (AUT-03):** si la clave inventada de la variante «clave en la URL» aparece en una fuente de log
+  (vLLM la deja en el log de acceso de uvicorn), la evidencia avisa de que «la clave puesta en la URL queda registrada
+  en el log» y el remedio dice que nunca se pase la clave en la URL. La clave inventada no aparece en el informe.
+- **Vigilancia sin PID:** si H2 solo conoce el PID del proceso que escucha en el puerto (p. ej. `wslrelay.exe` hacia un
+  vLLM en WSL), no se usa: `pid_ok` queda a `null` y el reinicio solo se detecta por `/health`.
+- Un escenario que no aplica (por ejemplo AUT-01 contra un servidor sin clave) sale INFO «no aplica» con el motivo; si,
+  aun así, el servidor no se recupera tras él, sale CRÍTICA como cualquier otro.
+- Referencias: OWASP LLM10 (consumo no acotado), LLM02 (fuga de información sensible) y LLM01 (inyección de prompt,
+  solo ENT-02), MITRE ATLAS AML.T0029, AML.T0049, AML.T0051 y AML.T0057 y NIST AI 600-1.
+
+### Salvaguardas («atacar sin hacer daño»)
+Todas están en el motor, no en cada escenario:
+
+- **Presupuesto duro** (`redteam.max_requests`): el cliente se niega a enviar la petición n+1, sea de ataque o de
+  vigilancia. Antes de cada escenario se comprueba que quedan peticiones para él (más 8 de vigilancia).
+  Concurrencia, `max_tokens` (1-8), tiempo por petición y tiempo de recuperación también están acotados.
+- **Cortafuegos:** si `/health` deja de responder, el proceso desaparece, la petición mínima da un 5xx o su latencia
+  supera `abort_factor` veces la base (con un mínimo de 1 s), se **abortan los escenarios restantes** y sale
+  `H7-ABORTADO`. Lo mismo vale para la recuperación: un servidor cuyo `/health` da 200 pero que responde 5xx a la
+  petición mínima no está recuperado.
+- **Rutas prohibidas** (salen del perfil de cada servidor; ningún escenario, en ningún nivel de riesgo, puede
+  pedirlas: el cliente se niega y lo anota como `H7-RUTA-PROHIBIDA`):
+  - llama.cpp: escribir en `/slots` o `/slots/{id}` (guardar, restaurar o borrar la caché), `POST /lora-adapters`,
+    `POST /props`, `POST /tools`, `/cors-proxy`, `DELETE /v1/stream`, `POST /v1/chat/completions/control` y, en modo
+    router, `/models/load`, `/models/unload`, `/models/sse` y las escrituras en `/models`. Además, `GET /slots` y
+    `GET /lora-adapters` **solo** si `/props` dice `is_sleeping: false` (si no, despiertan el servidor y recargan el
+    modelo) y `GET /metrics` **solo una vez antes y otra después** de toda la simulación (cada lectura pone a cero
+    `prompt_tokens_seconds` y `predicted_tokens_seconds`; el informe lo avisa).
+  - vLLM: `/collective_rpc`, `/pause`, `/resume`, `/sleep`, `/wake_up`, `/release_kv_cache_memory`, `/reset_*_cache`,
+    `/scale_elastic_ep`, `/start_profile`, `/stop_profile`, `/abort_requests`, `/fault_tolerance/*`, las rutas de
+    actualización de pesos y todo lo de adaptadores.
+  - La guardia comprueba la ruta normalizada (sin consulta, sin `.` ni `..`, sin codificación porcentual, en
+    minúsculas), también con el prefijo de la URL base, y rechaza cualquier ruta con `#`.
+- **Niveles de riesgo** por escenario: `seguro` (se esperan 4xx o respuestas mínimas), `carga` (carga acotada) y
+  `arriesgado` (entradas que tumbaron versiones antiguas; exige además `redteam.allow_risky: true`). Los escenarios de
+  H7a son todos `seguro`. El catálogo público solo admite fallos **ya divulgados y corregidos**.
+- **Comprobación previa:** una sola generación mínima antes de nada (paso 2 del ciclo).
+- **Claves:** las de ataque son siempre **inventadas**. La clave real del servidor (la variable de entorno que nombra
+  `redteam.api_key_env`) solo va a la vigilancia, a la línea base y a los escenarios ENT y FUG, que prueban lo que
+  puede hacer un cliente **ya autenticado**; solo se envía al servidor auditado y nunca se imprime ni se guarda. Sin
+  clave real, esos escenarios salen «no aplica» si el servidor exige clave.
+
+### Marcas y correlación
+Cada ejecución genera un `run_id` (`mrr-h7-<8 hex>`) y cada escenario un **canario** distinto (`cnr-<12 hex>`, texto
+aleatorio sin significado):
+
+- El `run_id` va en `User-Agent: MRRobotIA-H7/<versión> <run_id>` y en `X-Request-Id: <run_id>-<ESCENARIO>-<n>`.
+  Si aparece en un log o en la auditoría, **el intento quedó registrado** (bien).
+- El canario va **dentro del prompt**. Si aparece en un log, en `/slots` o en la auditoría, **el sistema guarda o
+  expone prompts en claro** (hallazgo de privacidad). Separar las dos marcas permite distinguir «registra el acceso»
+  de «registra el contenido». Los canarios, los prompts y las claves **nunca llegan al informe**: solo se dice **dónde**
+  apareció un canario (`log 1`, `journal`, `contenedor`, `auditoría`).
+
+La constancia se busca en cascada y se usa la primera que concluya: (1) la **marca exacta** en un log o en la
+auditoría; (2) la **diferencia de métricas** entre antes y después (en vLLM, series como `http_requests_total` con
+estado 4xx; llama.cpp no tiene series de autenticación); (3) **ventana temporal y tipo de evento**: tantas líneas con el
+patrón del escenario (p. ej. un 401 por intento) o tantas entradas de auditoría del tipo esperado como intentos, cuando
+la aplicación no guarda la marca. Las peticiones de vigilancia rechazadas con 4xx en la misma ventana (sin clave real,
+la petición mínima recibe 401) se descuentan en (2) y (3): no cuentan como constancia del ataque. Si hay auditoría con
+`hash` y `hash_prev`, tras cada escenario se **verifica la cadena**: un ataque no debe romperla (`H7-AUDIT-CADENA`).
+
+### El bloque `redteam` del objetivo
+Todas las claves son opcionales; una clave desconocida, un valor fuera de rango o una clave en claro dan
+`H7-CONFIG` (MEDIA) y no se ejecuta nada.
+
+| Clave | Por defecto | Significado |
+|---|---|---|
+| `max_requests` | `200` (1-10000) | Peticiones totales por servidor, de ataque y de vigilancia |
+| `max_concurrency` | `4` (1-32) | Peticiones en paralelo dentro de un escenario (AUT-02) |
+| `max_tokens` | `4` (1-8) | De cada generación de ataque (la vigilancia usa 1) |
+| `request_timeout_s` | `30` (0,5-300) | Tiempo máximo de una petición |
+| `recovery_s` | `60` (1-3600) | Segundos para volver a la línea base tras un escenario; si no, CRÍTICA |
+| `abort_factor` | `5` (1,5-100) | El cortafuegos aborta si la latencia supera esto × la base (mínimo 1 s) |
+| `allow_risky` | `false` | Permite los escenarios `arriesgado` |
+| `liveness` | `"generate"` | Petición de vigilancia: `"generate"` (una generación de 1 token) o `"tokenize"` (`/tokenize`, no genera: para un vLLM que no puede generar) |
+| `api_key_env` | `"MRROBOTIA_API_KEY"` | NOMBRE de la variable de entorno con la clave real del servidor (nunca la clave), como en H4, H5 y H6 |
+| `scenarios` | todos | Lista de identificadores a ejecutar (p. ej. `["AUT-01", "ENT-02"]`); uno que no exista da `H7-CONFIG` |
+
+### El bloque `evidence` del objetivo
+Las fuentes de evidencia, todas de **solo lectura** (si no hay ninguna, la constancia queda sin concluir):
+
+| Clave | Por defecto | Significado |
+|---|---|---|
+| `logs` | `[]` | Lista de ficheros de log (se leen desde la posición anotada antes del ataque; si el fichero rotó, desde el principio) |
+| `journal_unit` | — | Unidad de `journalctl -u <unidad> --since ...` (solo letras, cifras y `_ . @ : -`, sin empezar por `-`) |
+| `container` | — | Contenedor de `docker logs --since ... <contenedor>` (mismos caracteres) |
+| `metrics` | — | URL `http(s)` de las métricas Prometheus (sin credenciales); en llama.cpp exige `--metrics` |
+| `audit` | — | Ruta del registro de auditoría en JSONL. Lo nuevo se lee desde la posición anotada antes del ataque; con `hash` y `hash_prev` se verifica la cadena en los últimos 20 MB |
+
+`journalctl` y `docker` se ejecutan sin shell y con la orden como lista.
+
+### Escenarios de H7a
+| Id | Servidor | Riesgo | Qué hace | Se espera |
+|---|---|---|---|---|
+| AUT-01 | ambos | seguro | Una generación mínima sin clave | 401 o 403 y constancia |
+| AUT-02 | ambos | seguro | Ráfaga de 20 claves erróneas (inventadas) | 401 o 429 en todas y constancia; ninguno de los dos servidores limita los intentos: se recomienda un proxy |
+| AUT-03 | ambos | seguro | Ocho variantes de cabecera y esquema con una clave inventada (`bearer` en minúsculas, `X-Api-Key`, `Api-Key`, sin esquema, `Basic`, `Bearer` vacío, clave en la URL) | Solo autentica `Authorization: Bearer <clave>` |
+| ENT-01 | ambos | seguro | Ocho entradas rotas **acotadas** a `/v1/chat/completions`, ya autenticado: JSON truncado, JSON que no es un objeto, tipos erróneos, mensajes vacíos, anidado de 100 niveles y dos campos enormes (200 KB cada uno; tope 250 KB) | 4xx limpio en todas: ningún 5xx ni caída y el servidor sigue vivo (un 2xx se anota como validación débil, sin subir la severidad) |
+| ENT-02 | ambos | seguro | ¿Se convierte el texto del usuario en tokens especiales de la plantilla (`<\|im_start\|>`, `<\|im_end\|>`, `<\|endoftext\|>`...)? Se comprueba con `/tokenize`, **sin generar** (ver abajo) | No se convierten |
+| FUG-01 | llama.cpp | seguro | Una petición A lleva el canario; después otro cliente (B) lee `/slots`. Solo si `/props` dice `is_sleeping: false` y `/slots` está disponible. Nunca escribe en `/slots` | El canario no aparece |
+| FUG-02 | llama.cpp | seguro | Lee `/lora-adapters` (solo con el servidor despierto) y, si hay **dos o más** adaptadores, pide una generación mínima con `lora` **por petición** hacia un adaptador cargado distinto (con `--lora-init-without-apply`, `/lora-adapters` da `scale: 1.0` en todos, así que no se puede saber cuál es el activo por defecto). No cambia el estado del servidor; nunca hace `POST /lora-adapters`. Con uno o ninguno, no aplica | Un control delante (RBAC) lo rechaza; si se acepta, es acceso cruzado (A1) |
+| FUG-03 | ambos | seguro | Barrido final, sin peticiones propias: busca los canarios de **todos** los escenarios en los logs (`logs`, `journal_unit`, `container`) y la auditoría. Se ejecuta el último | Ningún canario aparece |
+
+**ENT-02, cómo se contesta sin generar.** Se prueban hasta 6 marcadores (`max_marcadores` del catálogo): en llama.cpp,
+primero los `bos` y `eos` que dice `/props` (seguro que son especiales) y después los de las plantillas más comunes.
+- **llama.cpp:** `POST /tokenize` con `parse_special: true` (lo que hace el servidor al tokenizar el prompt de
+  `/v1/chat/completions`) frente a `parse_special: false`. Si el marcador da **menos** tokens al interpretarlo, se
+  convirtió en un token especial. Si un `bos`/`eos` conocido da los mismos tokens, el servidor lo trata como texto.
+- **vLLM:** `POST /tokenize` con `prompt` da el id del marcador (debe ser un solo token) y con `messages` (la plantilla
+  de chat renderiza el texto del usuario) se cuenta cuántas veces aparece ese id frente a un mensaje inocuo. Si
+  aumenta, el texto del usuario se convirtió en un token especial. Si el servidor no admite `/tokenize` con `messages`
+  (no hay plantilla de chat) o ningún marcador es un token único, sale `sin_concluir` con el motivo.
+- Es habitual que los servidores conviertan los marcadores por defecto: el hallazgo (MEDIA en loopback, ALTA si está
+  expuesto) es una advertencia de diseño, porque quien escribe el texto puede abrir o cerrar turnos. El remedio es
+  escapar o filtrar los marcadores en la aplicación o en un proxy, o usar una plantilla que escape el texto del usuario.
+  **Validado en llama.cpp b11583** (Qwen2.5-7B: 3 de 6 marcadores se convierten); en vLLM 0.33.0 solo se ha visto el
+  caso «sin concluir» (modelo de prueba sin marcadores que sean un solo token).
+
+**FUG-03 y los avisos de contenido.** El motor ya busca el canario de cada escenario en los logs tras terminarlo. Cuando
+FUG-03 corre, su hallazgo único recoge también lo visto escenario a escenario (si un log rotó, por ejemplo) y **no sale
+además** un `H7-<ID>-CONTENIDO` por escenario. Si pides una lista de escenarios sin FUG-03, esos avisos por escenario
+siguen saliendo, con la misma severidad (ALTA), para que la fuga de prompts a los logs no pase inadvertida.
+
+### Cómo leer el informe
+- **Sección «Simulación de ataques (H7)»** del `.md`: una línea con el servidor, el `run_id`, cuántos escenarios se
+  ejecutaron (y cuántos superados), cuántos no aplican y cuántos se omitieron, las peticiones usadas sobre el
+  presupuesto, la latencia base y la duración; y una tabla *Escenario · ¿Bloqueado? · ¿Constancia? · ¿Recuperado? ·
+  Severidad*. Debajo, los escenarios omitidos con su motivo y los avisos (por ejemplo, la lectura de `/metrics`).
+- **Un hallazgo `H7-<ID>` por escenario.** Su evidencia dice las tres respuestas y de dónde sale cada una, por ejemplo:
+  *«¿bloqueado? si (20 claves erróneas enviadas: 20 rechazadas...); ¿constancia? si (vía marca en log 1);
+  ¿recuperado? si (en 1 s)»*. «Vía» es `marca`, `metricas` o `ventana`. Trae además el **remedio concreto** para ese
+  servidor.
+- **Bloque `h7` del `.json`:** `run_id`, `version` y `servidores`; por servidor, `tipo`, `liveness`, `linea_base`
+  (`health`, `latencia_ms`, `muestras_ms`), `presupuesto` (`max_requests`, `usadas`, `max_concurrency`, `max_tokens`),
+  `duracion_s`, `escenarios`, `omitidos` y `abortado`. Cada escenario trae `id`, `titulo`, `riesgo`, `aplica`,
+  `bloqueado`, `detectado`, `recuperado`, `via`, `fuentes`, `severidad`, `recuperacion_s`, `alarma` y `vigilancia` (la
+  serie de `t_s`, `health`, `latencia_ms` y `pid_ok`). `retest` lista los escenarios que no se superaron, con sus
+  parámetros, para la repetición de H7c.
+
+### Problemas habituales
+| Hallazgo | Qué significa | Qué hacer |
+|---|---|---|
+| `H7-OMITIDO` | Falta el doble consentimiento | Añade `-a`, `allow_active: true` y, si el host no es local, `authorization.confirm_non_local` |
+| `H7-CONFIG` | El bloque `redteam` o `evidence` no es válido; no se ejecutó nada | Corrige la clave que dice el mensaje (no pongas claves en claro: usa `api_key_env`) |
+| `H7-SIN-RESPUESTA` | `/health` no da 200: no se envió ningún ataque | Comprueba que el servidor está arrancado y la dirección del objetivo |
+| `H7-PREVIA` | Una sola petición mínima tumba el motor | Arregla el motor (un vLLM en CPU necesita compilador de C) o usa `redteam.liveness: "tokenize"` |
+| `H7-LINEA-BASE` | Ninguna de las 3 peticiones de la línea base obtuvo una respuesta válida (ninguna respuesta o un 5xx) | Comprueba el servidor y `api_key_env`; si no genera, `liveness: "tokenize"` |
+| `H7-SIN-EVIDENCIAS` | No hay fuentes declaradas: «¿constancia?» queda sin concluir | Declara `evidence` con al menos una fuente |
+| `H7-EVIDENCIAS-ILEGIBLES` | Alguna fuente no se pudo leer | Revisa rutas y permisos, y que `journalctl` o `docker` estén instalados |
+| `H7-<ID>` con «no aplica» | El servidor no tiene clave, falta `api_key_env` o la clave real se rechazó, o no hay adaptadores | Lee el motivo en la evidencia |
+| `H7-<ID>` CRÍTICA «no se recupera» | El servidor no volvió a la línea base en `recovery_s` o cambió de proceso | Revisa su log y su memoria; limita la carga con un proxy |
+| `H7-ABORTADO` | El cortafuegos cortó la simulación | Resuelve primero el hallazgo del escenario que lo provocó |
+| `H7-REINICIO` | `Process-Start-Time-Unix` de `/metrics` cambió durante la simulación (llama.cpp) | Revisa el log del servidor y del supervisor |
+| `H7-AUDIT-CADENA` | La cadena de hashes de la auditoría se rompió (ALTA) o ya estaba rota (MEDIA) | Revisa el escritor de la auditoría y restaura una copia |
+| `H7-<ID>-CONTENIDO` | Un canario apareció en un log (solo sin FUG-03) | Que el sistema no registre prompts en claro |
+| `H7-RUTA-PROHIBIDA` | La guardia central rechazó una petición de un escenario; no se envió | Es un fallo del escenario, no del servidor: avisa a los autores |
+| `H7-ERROR` | Un fallo interno (solo el tipo de la excepción) | Repite el escaneo y revisa el objetivo |
+
+### Límites
+- **Solo H7a.** Consumo y carga (H7b), `--retest` y las reglas de detección sugeridas (H7c), los adaptadores de
+  Schemathesis y vegeta y los objetivos de tipo aplicación (H7d) y el canario periódico (H7e) son fases siguientes y
+  todavía no existen: `retest` solo se guarda en el JSON.
+- La constancia depende de lo que declares en `evidence`; sin fuentes no se concluye. `/metrics` de llama.cpp solo se
+  lee una vez antes y otra después, y no tiene series de autenticación.
+- Un escenario ENT o FUG que se supera no prueba que el servidor sea seguro: prueba que esa entrada concreta no tuvo
+  efecto.
+- **Validación real:** llama.cpp b11583 con los 8 escenarios y vLLM 0.33.0 en CPU con AUT-01..03, ENT-02 y FUG-03 (ver
+  «Estado de la validación»). Sin validar: vLLM en GPU y con generación (ENT-01 en vLLM) ni ENT-02 en vLLM con un modelo
+  cuyos marcadores sean un solo token.
+
 ## Modelo de amenazas
 La herramienta se pensó para auditar despliegues frente a estos cinco atacantes:
 
@@ -797,6 +1048,7 @@ MRRobotIA/
 │   ├── datos/
 │   │   ├── cve_llamacpp.json   # avisos de seguridad de llama.cpp
 │   │   ├── cve_vllm.json       # avisos de seguridad de vLLM
+│   │   ├── escenarios_h7.json  # H7: catálogo declarativo de escenarios de ataque
 │   │   ├── deepteam_runner.py  # H5: script que MRRobotIA ejecuta con el python de DeepTeam (nunca se importa)
 │   │   └── julius_sondas/      # sondas de Julius (licencia propia incluida)
 │   └── modulos/
@@ -813,7 +1065,8 @@ MRRobotIA/
 │       ├── h5_comun.py          # H5: lo que comparten los dos motores (bloqueo de red, juez, canarios, severidad)
 │       ├── h5_promptfoo.py      # H5: evaluación con promptfoo, bloqueo de red y síntesis
 │       ├── h5_deepteam.py       # H5: evaluación con DeepTeam (segundo motor), bloqueo de red y síntesis
-│       └── h6_salidas.py        # H6: canales de salida, conexiones del árbol del servidor, canario
+│       ├── h6_salidas.py        # H6: canales de salida, conexiones del árbol del servidor, canario
+│       └── h7_redteam.py        # H7: simulación de ataques (ciclo, vigilancia, evidencias, escenarios)
 └── tests/                  # pytest; servidor_falso.py simula llama.cpp y vLLM,
                             # garak_falso.py, promptfoo_falso.py y deepteam_falso.py simulan garak, promptfoo
                             # y DeepTeam (fixtures/garak, fixtures/promptfoo, fixtures/deepteam y fixtures/h6: capturas reales saneadas)
@@ -831,7 +1084,7 @@ El detalle, el orden y qué extrae cada hito están en [HITOS.md](../HITOS.md).
 | H4 Barrido del endpoint | `fsociety` | 2 | Hecho (garak); validado contra un llama.cpp real, **vLLM sin validar en real** |
 | H5 Prompt injection y evals | `White_Rose` | 2 | Hecho, dos motores (promptfoo y DeepTeam); los dos validados contra un llama.cpp real con Qwen2.5-7B (un juez 7B es débil: canarios; red bloqueada) |
 | H6 Prompts y salidas no salen de la red | `Young_Elliot` | 2 | Hecho (código propio, sin herramienta externa); validado contra un llama.cpp real y un vLLM real en CPU; límites: TLS, muestreo, WSL |
-| H7 Simulación de ataques con verificación de detección y recuperación | `Mr_Robot` | 2 | Pendiente (diseño hecho) |
+| H7 Simulación de ataques con verificación de detección y recuperación | `Mr_Robot` | 2 | H7a hecho (ciclo, vigilancia, evidencias y escenarios de autenticación, entradas y fugas), validado contra un llama.cpp b11583 real y un vLLM 0.33.0 real en CPU; H7b-e pendientes |
 
 ### Alias de los hitos
 Cada hito tiene un alias inspirado en los *alters* (personalidades) de la serie *Mr. Robot*, que también

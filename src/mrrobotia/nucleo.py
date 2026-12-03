@@ -197,6 +197,10 @@ class Modulo:
     # Carpeta (pathlib.Path) donde el módulo puede dejar sus ficheros; la fija el CLI a partir del
     # prefijo de -o (`<prefijo>_<etiqueta>`). None si el módulo se usa suelto.
     directorio_salida = None
+    # Bloque estructurado que el módulo quiere en el JSON del informe (p. ej. `h7`): el módulo deja el dict en
+    # `bloque_json` tras ejecutar y el CLI lo guarda en `Informe.bloques[clave_bloque]`.
+    clave_bloque = ""
+    bloque_json = None
 
     def ejecutar(self, objetivo) -> list[Hallazgo]:
         raise NotImplementedError
@@ -255,6 +259,7 @@ class Informe:
         self.contexto = None       # contexto.Contexto de la identificación, si la hubo
         self.pedidos: list[str] = []          # etiquetas de los escaneos pedidos
         self.omitidos: list[dict] = []        # escaneos que no corrieron: modulo, etiqueta, motivo
+        self.bloques: dict = {}               # bloques JSON extra de los módulos (p. ej. "h7"), tal cual
 
     def anadir(self, hallazgos):
         self.hallazgos.extend(hallazgos)
@@ -434,8 +439,31 @@ class Informe:
                 L += [f"> {_celda(d['limites'])}", ""]
         return L
 
+    def _seccion_redteam(self):
+        """Líneas de Markdown de «Simulación de ataques (H7)»: una por servidor, a partir del `detalle` del hallazgo
+        de resumen. Nada de lo que llega aquí contiene canarios, prompts ni claves."""
+        resumen = [h for h in self.hallazgos if (h.detalle or {}).get("seccion") == "redteam"
+                   and h.detalle.get("tipo") == "resumen"]
+        if not resumen:
+            return []
+        L = ["", "## Simulación de ataques (H7)", ""]
+        for h in resumen:
+            d = h.detalle
+            L += [_celda(d.get("cabecera", "")), ""]
+            if d.get("filas"):
+                L += ["| Escenario | ¿Bloqueado? | ¿Constancia? | ¿Recuperado? | Severidad |", "|---|---|---|---|---|"]
+                L += [f"| {_celda(f['id'])} {_celda(f['titulo'])}{'' if f.get('aplica', True) else ' (no aplica)'} | "
+                      f"{_celda(f['bloqueado'])} | {_celda(f['detectado'])} | {_celda(f['recuperado'])} | {_celda(f['severidad'])} |"
+                      for f in d["filas"]]
+                L.append("")
+            if d.get("omitidos"):
+                L += ["Omitidos: " + _celda("; ".join(f"{o['id']} ({o['motivo']})" for o in d["omitidos"])), ""]
+            for aviso in d.get("avisos") or []:
+                L += [f"> {_celda(aviso)}", ""]
+        return L
+
     def to_json(self):
-        return json.dumps({
+        datos = {
             "herramienta": "MRRobotIA",
             "generado": self.generado,
             "host_auditor": socket.gethostname(),
@@ -447,7 +475,9 @@ class Informe:
             "escaneos": {"pedidos": self.pedidos, "omitidos": self.omitidos},
             "contexto": self.contexto.dict() if self.contexto is not None else None,
             "hallazgos": [h.dict() for h in self._ordenados()],
-        }, ensure_ascii=False, indent=2)
+        }
+        datos.update(self.bloques)
+        return json.dumps(datos, ensure_ascii=False, indent=2)
 
     def to_markdown(self):
         aut = self.objetivo["authorization"]
@@ -481,4 +511,5 @@ class Informe:
         L += self._seccion_promptfoo()
         L += self._seccion_deepteam()
         L += self._seccion_egress()
+        L += self._seccion_redteam()
         return "\n".join(L) + "\n"

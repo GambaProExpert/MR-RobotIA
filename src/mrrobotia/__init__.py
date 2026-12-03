@@ -1,3 +1,3 @@
 """MRRobotIA — auditor de postura defensiva para despliegues locales de LLM (TFG)."""
 
-__version__ = "0.16.2"
+__version__ = "0.17.0"

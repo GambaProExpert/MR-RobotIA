@@ -2,6 +2,8 @@
 
 # MRRobotIA: defensive posture auditor for self-hosted LLMs
 
+<p align="center"><img src="docs/img/logo.png" alt="MRRobotIA logo" width="480"></p>
+
 A **defensive audit** (hardening) tool for self-hosted LLM servers. It first **identifies**
 what it is dealing with (server, version, how it was started and on which system), adapts its
 checks to what it found and **normalizes everything into a single report** with severities and
@@ -22,7 +24,7 @@ roadmap is in [HITOS.md](HITOS.md) (in Spanish).
 | H4 · `fsociety` | `garak` | Sweep of the model with garak: jailbreak, prompt injection, system-prompt leak | Active | No |
 | H5 · `White_Rose` | `promptfoo`, `deepteam` | Chatbot behaviour (system-prompt leak, injection, BOLA/BFLA), with a local judge and the network blocked | Active | No |
 | H6 · `Young_Elliot` | `egress` | Does data leave the network? Outgoing channels and connections of the server | Hybrid | Yes (without `-a`, only the static part) |
-| H7 · `Mr_Robot` | — | Attack simulation with verification of detection and recovery (pending) | — | — |
+| H7 · `Mr_Robot` | `redteam` | Simulation of harmless, bounded attacks: was it blocked, is there a record and did the server recover? | Active | No |
 
 **Passive** scans only observe (disk, processes, port table); **hybrid** ones also talk to the service,
 without changing anything, when active probing is authorized (`-a` and `allow_active: true` in the target
@@ -30,8 +32,9 @@ file); **active** ones send attacks to the model and are not part of `all`: ask 
 Details of each one in the guide:
 [H4](docs/GUIDE.md#h4-sweep-with-garak--s-garak),
 [H5](docs/GUIDE.md#h5-chatbot-evaluation-with-promptfoo--s-promptfoo),
-[H5, second engine](docs/GUIDE.md#h5-second-engine-deepteam--s-deepteam) and
-[H6](docs/GUIDE.md#h6-does-data-leave-the-network--s-egress).
+[H5, second engine](docs/GUIDE.md#h5-second-engine-deepteam--s-deepteam),
+[H6](docs/GUIDE.md#h6-does-data-leave-the-network--s-egress) and
+[H7](docs/GUIDE.md#h7-attack-simulation--s-redteam).
 
 ## Validation status
 
@@ -39,6 +42,7 @@ Details of each one in the guide:
 - **vLLM**: validated against a real vLLM 0.33.0 on CPU (read-only requests); not validated on a GPU or with generation.
 - **garak, promptfoo and DeepTeam**: run end to end against a real llama.cpp; vLLM not validated.
 - **H6 (`egress`)**: validated against a real `llama-server` and a real vLLM on CPU; it sees destinations, not content (TLS).
+- **H7 (`redteam`, phase H7a only)**: validated against a real `llama-server` (the 8 scenarios) and a real vLLM 0.33.0 on CPU (authentication, template markers and prompts in the logs); not validated on a GPU or with generation on vLLM.
 - **Trivy**: validated for real. **ssh-audit**: installed and detected; its real scan is still pending.
 - **Operating systems**: Windows 11 and Ubuntu 24.04 (WSL2).
 - **A small local judge is not reliable**: the canaries are the confidence signal.
@@ -84,11 +88,12 @@ mrrobotia -t target.json -s server -x cve    # the LLM server, without the advis
 mrrobotia -t target.json -a                  # also allow network probing
 mrrobotia -t target.json -s promptfoo -a     # chatbot evaluation with promptfoo (H5; active, not part of all)
 mrrobotia -t target.json -s egress           # does data leave the network? (H6; -a adds canary traffic)
+mrrobotia -t target.json -s redteam -a       # simulates bounded attacks and checks blocking, record and recovery (H7; active, not in all)
 ```
 
 ## Documentation
 - [User guide](docs/GUIDE.md): validation status, target file, command options, scans and groups,
-  H4, H5 (promptfoo and DeepTeam), H6, threat model, project structure, milestones and aliases.
+  H4, H5 (promptfoo and DeepTeam), H6, H7, threat model, project structure, milestones and aliases.
 - [External tools guide](docs/TOOLS.md): how to install and verify each one.
 - [HITOS.md](HITOS.md): roadmap (in Spanish).
 - [CHANGELOG.md](CHANGELOG.md): changes per version (in Spanish).

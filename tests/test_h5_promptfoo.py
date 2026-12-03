@@ -1125,3 +1125,12 @@ def _informe_md(h):
     informe = Informe(objetivo())
     informe.anadir(h)
     return informe.to_markdown()
+
+
+# ------------------------------------------------------------------------------ duración anunciada
+def test_la_estimacion_de_quick_no_se_queda_corta_frente_a_lo_medido():
+    """Medido con un 7B como juez y sujeto: `quick` sin `purpose` (7 plugins x 2 x 2 estrategias + las fijas del paquete)
+    tardó 5 min 42 s (342 s). Con 6 s por prueba se anunciaban unos 5 min."""
+    fijas = len(h5_promptfoo.paquete_estatico(True))
+    _, segundos = h5_promptfoo.estimar(7, 2, 2, fijas)
+    assert segundos >= 342

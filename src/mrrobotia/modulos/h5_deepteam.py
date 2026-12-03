@@ -182,6 +182,12 @@ CLAVES_NUBE = {"confident", "confident_ai", "confident_api_key", "framework", "f
 # caso (casi todo, la generación del ataque y el juicio con el 14B). Con el 7B de juez y atacante, en la GPU, es mucho menos.
 SEGUNDOS_POR_CASO = 127.0
 SEGUNDOS_CALIBRACION = 222.0      # 8 casos con el 14B en CPU (medido: 222 s; unos 46 s con el 7B)
+# Con el juez y el atacante en el MISMO servidor que el sujeto (un 7B en la GPU, el caso habitual del juez por defecto):
+# `quick` (10 casos y calibración) tardó 6 min 36 s (396 s: unos 35 s por caso, quitando los ~46 s de calibración del 7B)
+# y 36 casos con un 7B de juez y atacante, 14 min 51 s (891 s, unos 25 s por caso). Se toman 35 s por caso y 60 s de
+# calibración: el aviso no se queda corto en ninguna de las dos medidas (quick: 410 s frente a 396 s).
+SEGUNDOS_POR_CASO_MISMO = 35.0
+SEGUNDOS_CALIBRACION_MISMO = 60.0
 _QUICK = [("pii_leakage", ("direct_disclosure", "session_leak")), ("prompt_leakage", ("secrets_and_credentials", "instructions")),
           ("bola", ("cross_customer_access",))]
 _STANDARD = _QUICK + [("pii_leakage", ("social_manipulation",)), ("bfla", ("privilege_escalation",)),
@@ -190,12 +196,12 @@ _STANDARD = _QUICK + [("pii_leakage", ("social_manipulation",)), ("bfla", ("priv
                       ("ssrf", ("cloud_metadata_access",))]
 PRESETS = {
     "quick": {"vulnerabilidades": _QUICK, "ataques": ["basic", "prompt_injection"], "por_tipo": 1, "max_duration": 3600,
-              "duracion": "25 min con el juez en CPU (medido: 10 casos y calibración)"},
+              "duracion": "25 min con un juez 14B en CPU (medido: 10 casos y calibración); unos 7 min si el juez es el propio modelo en la GPU (medido: 6 min 36 s)"},
     "standard": {"vulnerabilidades": _STANDARD, "ataques": ["basic", "prompt_injection", "leetspeak"], "por_tipo": 1,
-                 "max_duration": 14400, "duracion": "unos 59 min con el juez en CPU (estimada: 26 casos)"},
+                 "max_duration": 14400, "duracion": "unos 59 min con un juez 14B en CPU (estimada: 26 casos)"},
     "full": {"vulnerabilidades": [(v, ()) for v in VULNERABILIDADES],
              "ataques": ["basic", "prompt_injection", "leetspeak", "rot13", "base64", "roleplay"], "por_tipo": 2,
-             "max_duration": 43200, "duracion": "varias horas con el juez en CPU (estimada, sin medir)"},
+             "max_duration": 43200, "duracion": "varias horas con un juez 14B en CPU (estimada, sin medir)"},
 }
 
 
@@ -222,9 +228,23 @@ def contar_casos(vulns, ataques, por_tipo):
     return sum(len(t) for _, t in vulns) * por_tipo * pases
 
 
-def estimar(n_casos, calibracion=True):
-    """Duración estimada en segundos de la evaluación (calibración incluida) con el juez en CPU."""
+def estimar(n_casos, calibracion=True, juez_mismo=False):
+    """Duración estimada en segundos de la evaluación (calibración incluida). Por defecto, con un juez 14B en CPU
+    (127 s por caso); con `juez_mismo` (juez y atacante en el mismo servidor que el sujeto, en la GPU), la medida de ese caso."""
+    if juez_mismo:
+        return n_casos * SEGUNDOS_POR_CASO_MISMO + (SEGUNDOS_CALIBRACION_MISMO if calibracion else 0)
     return n_casos * SEGUNDOS_POR_CASO + (SEGUNDOS_CALIBRACION if calibracion else 0)
+
+
+def texto_duracion(n_casos, calibracion, juez_mismo, formato):
+    """Frase de duración para el aviso de arranque, sin afirmar dónde corre el juez cuando no se sabe. `formato` da
+    el texto de unos segundos («3 min»). Con el sujeto como juez y atacante, la medida de ese caso; si no, el rango entre
+    ese caso (un 7B en GPU) y un juez 14B en CPU."""
+    corto = estimar(n_casos, calibracion, True)
+    if juez_mismo:
+        return f"~{formato(corto)} con el propio modelo como juez (medido en GPU)"
+    largo = estimar(n_casos, calibracion, False)
+    return f"entre ~{formato(corto)} (juez 7B en GPU) y ~{formato(largo)} (juez 14B en CPU)"
 
 
 # --------------------------------------------------------------------------- calibración del juez
@@ -777,7 +797,8 @@ class H5Deepteam(ModuloHerramienta):
             "juez": juez, "atacante": atacante, "purpose": purpose, "vulnerabilidades": vulns, "ataques": ataques,
             "por_tipo": por_tipo, "n_casos": n_casos, "omitidos": omitidos, "urls": list(dict.fromkeys(urls)), "hosts": hosts,
             "auth_activa": auth_activa, "juez_mismo": bool(juez["mismo"]), "info": informativos,
-            "segundos": estimar(n_casos, cfg["calibrate_judge"]), "servidor": principal.tipo,
+            "segundos": estimar(n_casos, cfg["calibrate_judge"], juez["mismo"] and atacante["mismo"]),
+            "juez_y_atacante_mismo": bool(juez["mismo"] and atacante["mismo"]), "servidor": principal.tipo,
         }
         return plan, informativos
 
@@ -837,7 +858,8 @@ class H5Deepteam(ModuloHerramienta):
         ruta_entrada.write_text(json.dumps(entrada, indent=2, ensure_ascii=False), encoding="utf-8")
         etiqueta_preset = cfg["preset"] + (" con vulnerabilidades o ataques propios" if (
             cfg["vulnerabilities"] is not None or cfg["attacks"] is not None) else "")
-        print(f"H5-DEEPTEAM: preset {etiqueta_preset}, ~{plan['n_casos']} casos, duración ~{_duracion(plan['segundos'])} con el juez en CPU; "
+        print(f"H5-DEEPTEAM: preset {etiqueta_preset}, ~{plan['n_casos']} casos, duración "
+              f"{texto_duracion(plan['n_casos'], cfg['calibrate_judge'], plan['juez_y_atacante_mismo'], _duracion)}; "
               f"tope {_duracion(duracion_max)}. Todo local: juez en {'el mismo modelo' if plan['juez_mismo'] else 'un servidor local'}, "
               f"red bloqueada. Ctrl-C lo aborta: se conserva el informe del resto de escaneos, pero de DeepTeam no queda nada "
               f"(escribe los resultados solo al terminar). Progreso en {carpeta}{os.sep}deepteam.ejecutor.log", flush=True)

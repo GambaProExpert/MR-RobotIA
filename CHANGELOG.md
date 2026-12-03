@@ -3,6 +3,61 @@
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el proyecto se adhiere al [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.17.0] - 2026-12-03
+
+### Añadido: H7 `Mr_Robot` — simulación de ataques (fase H7a)
+- **Nuevo escaneo `redteam`** (módulo `H7`, `modulos/h7_redteam.py`): código propio, solo biblioteca estándar. Es
+  **activo** y **no entra en `all`**: exige `-s redteam`, `-a`, `allow_active` y, si el host no es local,
+  `authorization.confirm_non_local`. Lanza ataques inocuos y acotados contra el llama.cpp o vLLM propio y contesta, por
+  cada uno: ¿se bloqueó?, ¿quedó constancia? y ¿se recuperó el servidor?
+- **Catálogo declarativo** `datos/escenarios_h7.json` (en el paquete): AUT-01/02/03 (inferencia sin clave, ráfaga de claves
+  inventadas, variantes de cabecera y clave en la URL), ENT-01/02 (entradas rotas acotadas; marcadores de plantilla con
+  `/tokenize`, sin generar) y FUG-01/02/03 (`/slots`, acceso cruzado entre adaptadores LoRA por petición, canarios en los
+  logs). Un escenario nuevo es una entrada del catálogo y una función `@escenario`.
+- **Ciclo:** comprobación previa (`H7-PREVIA`), línea base, vigilancia en paralelo (`/health`, latencia y PID del servidor
+  solo si H2 lo asoció a su proceso), recuperación hasta `recovery_s`, evidencias y veredicto (INFO superado; MEDIA sin
+  trazabilidad; ALTA no bloqueado, CRÍTICA si además no hay constancia y está expuesto; CRÍTICA si no se recupera).
+  ENT-02 sale MEDIA solo si H2 ve el servidor únicamente en loopback (`tope_si_local`); ENT-01 solo falla con un 5xx, sin
+  respuesta o con una caída (un 2xx es «validación débil», INFO, y el `detalle` guarda el código de cada entrada).
+- **Salvaguardas en el motor:** presupuesto duro, cortafuegos que aborta el resto (`H7-ABORTADO`), guardia central de rutas
+  prohibidas sacadas de los perfiles (también con el prefijo de la URL), lecturas con efectos laterales acotadas
+  (`/metrics` de llama.cpp una vez antes y otra después; `/slots` y `/lora-adapters` solo con el servidor despierto) y
+  claves de ataque siempre inventadas; la real solo va a la vigilancia y a los escenarios autenticados.
+- **Marcas:** `run_id` en `User-Agent` y `X-Request-Id` y un canario por escenario dentro del prompt; ni canarios, ni
+  prompts, ni claves llegan al informe (solo dónde apareció un canario o la clave inventada puesta en la URL).
+- **Evidencias de solo lectura** (bloque `evidence`): logs, `journalctl`, `docker logs`, métricas y auditoría JSONL con
+  verificación de la cadena `hash`/`hash_prev`. Constancia en cascada: marca exacta, diferencia de métricas y ventana
+  temporal (cuenta líneas, no confunde las marcas de tiempo de llama.cpp con un código y descuenta los rechazos de la
+  vigilancia); la de ventana se informa como «hay rastro, pero sin origen».
+- **Objetivo e informe:** bloques `redteam` y `evidence` (una clave desconocida, un valor fuera de rango o una clave en
+  claro dan `H7-CONFIG` y no se ejecuta nada); sección «Simulación de ataques (H7)» del informe y bloque `h7` del JSON
+  (por escenario, las tres respuestas, la serie de vigilancia y `retest`).
+- **Validado en real:** llama.cpp b11583 (los 8 escenarios, también con `--no-slots`, `LLAMA_SERVER_SLOTS_DEBUG`, el modo
+  detallado y dos adaptadores LoRA; un proxy contador no vio ninguna ruta prohibida; una caída provocada da CRÍTICA y
+  aborta el resto) y vLLM 0.33.0 en CPU (AUT, ENT-02 y FUG-03, con `liveness: tokenize`). De esa validación salen el patrón
+  `unauthorized` (llama.cpp no registra IP, ruta ni código), ENT-01 sin falsos fallos por un 2xx, la vigilancia sin PID
+  cuando H2 solo ve el proceso del puerto (`wslrelay.exe`), FUG-02 sin afirmar cuál es el adaptador activo y el aviso de
+  AUT-03 cuando uvicorn guarda en su log la clave puesta en la URL. Sin validar: vLLM en GPU y con generación.
+- Pruebas herméticas (`tests/test_h7_redteam.py`: servidor falso con reloj falso y rutas prohibidas vigiladas aparte) y un
+  fixture saneado del log real de llama.cpp b11583 (`tests/fixtures/h7/`). Guías, README y `HITOS.md`: sección H7 y
+  estado de la validación.
+- Logo del proyecto bajo el título de los README (`docs/img/logo.png`).
+
+### Corregido
+- Consulta de versión de las herramientas externas (`herramientas.py`): 60 s (90 s con carpeta de trabajo) en vez de
+  30/60 s y un reintento acotado si agota el tiempo o no da versión; el primer arranque en frío de promptfoo tardó 32,7 s
+  y salía sin versión.
+- H5: el aviso «juez del mismo modelo» (`JUEZ-MISMO-MODELO`) compara el servidor normalizado (`localhost`, `127.0.0.1`,
+  `::1` y `0.0.0.0` son el mismo host; puerto por defecto del esquema; sin `/v1` ni barra final) y, si el juez no declara
+  `model`, no exige que coincida el nombre (llama.cpp responde con el de su fichero): antes, un `judge.url` escrito
+  distinto que el del chatbot no avisaba (`h5_comun.mismo_servidor`, `mismo_modelo`).
+- H5-DEEPTEAM: el aviso de arranque ya no dice «con el juez en CPU» cuando el juez es el propio modelo: con juez y
+  atacante en el servidor del sujeto usa lo medido (35 s por caso y 60 s de calibración; `quick` tardó 6 min 36 s) y, si
+  no se sabe, da el rango entre un juez 7B en GPU y uno 14B en CPU.
+- H5-PROMPTFOO: la estimación usa 9 s por prueba (antes 6): `quick` con el juez en el mismo 7B tardó 5 min 42 s y se
+  anunciaba con unos 5 min. `standard` pasa a «unos 20 min (estimada; medido: 108 pruebas generadas en 10 min 52 s)».
+- Guías (`docs/GUIA.md`, `docs/GUIDE.md`): duraciones medidas de promptfoo y DeepTeam.
+
 ## [0.16.2] - 2026-11-28
 
 Cierra los falsos negativos de H6 y H2 que dejó anotados la revisión de la 0.16.1: casos en los que se afirmaba algo

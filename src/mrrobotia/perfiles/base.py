@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 
 from mrrobotia.nucleo import Hallazgo, Severidad
 from mrrobotia.red import a_puerto
@@ -40,6 +41,25 @@ def nombre_fichero(ruta):
     venga el análisis (`os.path` solo entiende los del sistema que ejecuta)."""
     partes = [p for p in re.split(r"[\\/]+", str(ruta).strip()) if p]
     return partes[-1] if partes else ""
+
+
+def normalizar_ruta(ruta):
+    """Ruta comparable: sin consulta ni fragmento, decodificada (dos veces: `%252e`), con `.` y `..` resueltos, sin
+    barras repetidas ni final, en minúsculas y con barra inicial."""
+    texto = str(ruta).partition("#")[0].partition("?")[0]
+    for _ in range(2):
+        texto = unquote(texto)
+    texto = texto.replace("\\", "/")
+    partes = []
+    for p in texto.split("/"):
+        if p in ("", "."):
+            continue
+        if p == "..":
+            if partes:
+                partes.pop()
+            continue
+        partes.append(p.strip().lower())
+    return "/" + "/".join(partes)
 
 
 def limpiar(valor, maximo=MAX_TEXTO):
@@ -172,6 +192,13 @@ class Perfil:
     fichero_cve = None
     clave_version = None      # versión -> valor comparable para `cve.py`; None si no se sabe comparar
     abreviaturas = False      # argparse admite prefijos únicos de las opciones largas
+    # Rutas que ninguna simulación de ataque (H7) puede pedir, en ningún nivel de riesgo, porque cambian el estado del
+    # servidor. Cada entrada: (métodos o None = todos, expresión regular que debe coincidir con TODA la ruta normalizada,
+    # motivo). El cliente de H7 se niega a enviar la petición: es una guardia central, no una comprobación por escenario.
+    rutas_prohibidas = ()
+    # Lecturas con efectos laterales: ruta -> regla. "una_vez_antes_y_despues": solo las lecturas que el motor reserva
+    # para antes y después del ataque (ponen a cero contadores). "despierto": solo si /props dice is_sleeping=false.
+    lecturas_condicionadas: dict[str, str] = {}
 
     # ------------------------------------------------------------ proceso local
     def reconoce_proceso(self, argv) -> bool:
@@ -251,6 +278,17 @@ class Perfil:
             return "activa"
         if any(v in (entorno or {}) for v in self.variables_clave):
             return "activa"
+        return None
+
+    def ruta_prohibida(self, metodo, ruta):
+        """Motivo por el que la simulación de ataques no puede pedir `metodo ruta`, o None si puede. La ruta se normaliza
+        (sin consulta, sin `.`/`..`, sin barras repetidas, sin codificación porcentual, en minúsculas) para que una
+        variante no esquive la lista."""
+        camino = normalizar_ruta(ruta)
+        metodo = str(metodo).upper()
+        for metodos, patron, motivo in self.rutas_prohibidas:
+            if (metodos is None or metodo in metodos) and re.fullmatch(patron, camino):
+                return motivo
         return None
 
     # ----------------------------------------------------------------- red

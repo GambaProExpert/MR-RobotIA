@@ -193,6 +193,41 @@ def host_de_url(url):
         return None, None, None
 
 
+_LOOPBACK = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "::"}
+
+
+def extremo_normalizado(url):
+    """(host, puerto) comparable de una URL de servidor, o None. `localhost`, `127.0.0.1`, `::1` y `0.0.0.0` son el
+    mismo host local; el puerto por defecto sale del esquema; se ignoran la barra final, `/v1` y cualquier ruta."""
+    texto = str(url or "").strip()
+    if not texto:
+        return None
+    if "//" not in texto:
+        texto = "http://" + texto
+    host, puerto, esquema = host_de_url(texto)
+    if not host:
+        return None
+    host = host.strip("[]").lower().rstrip(".")
+    if host in _LOOPBACK:
+        host = "local"
+    return host, puerto or (443 if esquema == "https" else 80)
+
+
+def mismo_servidor(url_a, url_b):
+    """¿Dos URLs apuntan al mismo servidor (mismo host local o remoto y mismo puerto)?"""
+    a, b = extremo_normalizado(url_a), extremo_normalizado(url_b)
+    return a is not None and a == b
+
+
+def mismo_modelo(modelo_a, modelo_b):
+    """¿Pueden ser el mismo modelo? Si alguno se desconoce, sí (un servidor sirve un modelo); si ambos se conocen, el
+    nombre sin distinguir mayúsculas, ni ruta ni extensión .gguf."""
+    def limpio(m):
+        return str(m or "").replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".gguf").strip()
+    a, b = limpio(modelo_a), limpio(modelo_b)
+    return not a or not b or a == b
+
+
 def es_destino_local(host):
     """¿El host es este equipo o una dirección de red privada? (el juez puede estar en otra máquina de la LAN)."""
     if not host:
@@ -267,7 +302,11 @@ def resolver_servidor(motor, clave, bloque, sujeto, clave_env_defecto, nombre_mo
         modelo = nombre_modelo(url)
         if modelo is None:
             return None, f"falta {motor}.{clave}.model (no se pudo leer {url.rstrip('/')}/v1/models)"
-    if sujeto and not mismo and url.rstrip("/") == sujeto[0].rstrip("/") and modelo == sujeto[1]:
+    # Mismo servidor (host local equivalente, puerto) y mismo modelo. Si el bloque no declara `model`, el que lee el
+    # servidor de `/v1/models` es el que sirve, así que el nombre no distingue nada. llama.cpp responde con el nombre
+    # de su fichero aunque se le pida otro, y el sujeto puede venir como «llama.cpp» genérico.
+    if sujeto and not mismo and mismo_servidor(url, sujeto[0]) and (
+            j.get("model") is None or sujeto[1] == "llama.cpp" or mismo_modelo(modelo, sujeto[1])):
         mismo = True
     host = host_de_url(url)[0]
     if not es_destino_local(host) and not j.get("allow_non_local"):

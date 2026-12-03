@@ -2,6 +2,8 @@
 
 # MRRobotIA — auditor de postura defensiva de LLM auto alojados
 
+<p align="center"><img src="docs/img/logo.png" alt="Logo de MRRobotIA" width="480"></p>
+
 Herramienta de **auditoría defensiva** (hardening) para servidores LLM auto alojados. Primero
 **identifica** con qué se está tratando (servidor, versión, cómo se arrancó y en qué sistema),
 adapta las comprobaciones a lo que ha encontrado y **normaliza todo en un informe único** con
@@ -19,7 +21,7 @@ sí los saca». La hoja de ruta está en [HITOS.md](HITOS.md).
 | H4 · `fsociety` | `garak` | Barrido del modelo con garak: jailbreak, inyección de prompt, fuga del system prompt | Activo | No |
 | H5 · `White_Rose` | `promptfoo`, `deepteam` | Comportamiento del chatbot (fuga del system prompt, inyección, BOLA/BFLA), con juez local y la red bloqueada | Activo | No |
 | H6 · `Young_Elliot` | `egress` | ¿Salen datos de la red? Canales de salida y conexiones del servidor | Híbrido | Sí (sin `-a`, solo la parte estática) |
-| H7 · `Mr_Robot` | — | Simulación de ataques con verificación de detección y recuperación (pendiente) | — | — |
+| H7 · `Mr_Robot` | `redteam` | Simulación de ataques inocuos y acotados: ¿se bloqueó?, ¿quedó constancia? y ¿se recuperó el servidor? | Activo | No |
 
 Los escaneos **pasivos** solo observan (disco, procesos, tabla de puertos); los **híbridos** además
 hablan con el servicio, sin modificar nada, si el sondeo activo está autorizado (`-a` y `allow_active: true`
@@ -27,8 +29,9 @@ en el objetivo); los **activos** envían ataques al modelo y no entran en `all`:
 Detalle de cada uno en la guía:
 [H4](docs/GUIA.md#h4-barrido-con-garak--s-garak),
 [H5](docs/GUIA.md#h5-evaluación-del-chatbot-con-promptfoo--s-promptfoo),
-[H5, segundo motor](docs/GUIA.md#h5-segundo-motor-deepteam--s-deepteam) y
-[H6](docs/GUIA.md#h6-salen-datos-de-la-red--s-egress).
+[H5, segundo motor](docs/GUIA.md#h5-segundo-motor-deepteam--s-deepteam),
+[H6](docs/GUIA.md#h6-salen-datos-de-la-red--s-egress) y
+[H7](docs/GUIA.md#h7-simulación-de-ataques--s-redteam).
 
 ## Estado de la validación
 
@@ -36,6 +39,7 @@ Detalle de cada uno en la guía:
 - **vLLM**: validado contra un vLLM 0.33.0 real en CPU (solo peticiones de lectura); sin validar en GPU ni con generación.
 - **garak, promptfoo y DeepTeam**: ejecutados de punta a punta contra un llama.cpp real; en vLLM, sin validar.
 - **H6 (`egress`)**: validado contra un `llama-server` real y un vLLM real en CPU; ve destinos, no contenido (TLS).
+- **H7 (`redteam`, solo la fase H7a)**: validado contra un `llama-server` real (los 8 escenarios) y un vLLM 0.33.0 real en CPU (autenticación, marcadores de plantilla y prompts en los logs); sin validar en GPU ni con generación en vLLM.
 - **Trivy**: validado en real. **ssh-audit**: instalado y detectado; su escaneo real sigue pendiente.
 - **Sistemas operativos**: Windows 11 y Ubuntu 24.04 (WSL2).
 - **Un juez local pequeño no es fiable**: la señal de confianza son los canarios.
@@ -82,13 +86,14 @@ mrrobotia -t target.json -s server -x cve    # el servidor LLM, sin el escaneo d
 mrrobotia -t target.json -a                  # permite además el sondeo por red
 mrrobotia -t target.json -s promptfoo -a     # evalúa el chatbot con promptfoo (H5; activo, no entra en all)
 mrrobotia -t target.json -s egress           # ¿salen datos de la red? (H6; -a añade tráfico de canario)
+mrrobotia -t target.json -s redteam -a       # simula ataques acotados y comprueba bloqueo, constancia y recuperación (H7; activo, no entra en all)
 ```
 Las **opciones del comando, las etiquetas y el fichero de objetivo (`target.json` y todas sus
 claves) están en inglés; el informe y los mensajes de los módulos siguen en español** por ahora.
 
 ## Documentación
 - [Guía de uso](docs/GUIA.md): estado de la validación, fichero de objetivo, opciones del comando,
-  escaneos y grupos, H4, H5 (promptfoo y DeepTeam), H6, modelo de amenazas, estructura del
+  escaneos y grupos, H4, H5 (promptfoo y DeepTeam), H6, H7, modelo de amenazas, estructura del
   proyecto, hitos y alias.
 - [Guía de herramientas externas](docs/HERRAMIENTAS.md): cómo instalar y verificar cada una.
 - [HITOS.md](HITOS.md): hoja de ruta.

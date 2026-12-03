@@ -54,6 +54,7 @@ from mrrobotia.modulos.h4_garak import H4Garak
 from mrrobotia.modulos.h5_deepteam import H5Deepteam
 from mrrobotia.modulos.h5_promptfoo import H5Promptfoo
 from mrrobotia.modulos.h6_salidas import H6Salidas
+from mrrobotia.modulos.h7_redteam import H7RedTeam
 
 # La identificación no es un módulo más: corre siempre y primero, y su Contexto lo reciben
 # los demás, sea cual sea la selección de --scan.
@@ -63,17 +64,17 @@ IDENTIFICACION = H2Identificacion()
 # y la versión. El barrido del endpoint lo hace garak (H4), que sustituye al prober propio
 # anterior (M1, retirado). H4 y H5 no entran en `all`: se piden con -s garak, -s promptfoo y -s deepteam.
 MODULOS = [M2Integridad(), M3Configuracion(), H2Exposicion(), H2Arranque(), H2Cve(),
-           H3Ssh(), H3Puertos(), H3Host(), H6Salidas(), H4Garak(), H5Promptfoo(), H5Deepteam()]
+           H3Ssh(), H3Puertos(), H3Host(), H6Salidas(), H4Garak(), H5Promptfoo(), H5Deepteam(), H7RedTeam()]
 
 # Grupos del selector --scan y --skip (además de las etiquetas individuales de cada
 # módulo), con su descripción para --list y --help.
 GRUPOS = {
     "host": {"ssh", "ports", "vulns"},                     # la "seguridad del host" (H3)
-    "active": {"exposure", "ssh", "ports", "egress"},                # módulos con parte activa (NO la habilita)
+    "active": {"exposure", "ssh", "ports", "egress", "redteam"},                # módulos con parte activa (NO la habilita)
     "server": {"exposure", "startup", "cve", "egress"},    # el servidor LLM en sí
 }
 DESCRIPCION_GRUPOS = {
-    "all": "all scans (default), except the long ones that must be asked for by label (garak, promptfoo, deepteam)",
+    "all": "all scans (default), except the long ones that must be asked for by label (garak, promptfoo, deepteam, redteam)",
     "host": "host security (H3)",
     "active": "the ones with an active part; they do not enable it",
     "server": "the LLM server: exposure, startup, security advisories and outgoing channels (egress)",
@@ -421,6 +422,9 @@ def main():
             continue
         informe.anadir(_ejecutar_aislado(m, objetivo))
         informe.modulos_ejecutados.append(m.nombre)
+        bloque = getattr(m, "bloque_json", None)
+        if bloque and getattr(m, "clave_bloque", ""):
+            informe.bloques[m.clave_bloque] = bloque
 
     try:
         Path(args.out + ".json").write_text(informe.to_json(), encoding="utf-8")

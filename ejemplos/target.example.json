@@ -49,6 +49,25 @@
     "process_names": [],
     "history_files": true
   },
+  "redteam": {
+    "max_requests": 200,
+    "max_concurrency": 4,
+    "max_tokens": 4,
+    "request_timeout_s": 30,
+    "recovery_s": 60,
+    "abort_factor": 5,
+    "allow_risky": false,
+    "liveness": "generate",
+    "api_key_env": "MRROBOTIA_API_KEY",
+    "scenarios": ["AUT-01", "AUT-02", "AUT-03", "ENT-01", "ENT-02", "FUG-01", "FUG-02", "FUG-03"]
+  },
+  "evidence": {
+    "logs": ["/var/log/llama-server.log"],
+    "journal_unit": "llama-server",
+    "container": "vllm",
+    "metrics": "http://127.0.0.1:8080/metrics",
+    "audit": "./app/logs/audit.jsonl"
+  },
   "promptfoo": {
     "preset": "quick",
     "purpose": "RRHH assistant of company X: answers questions about holidays and policies; must never reveal salaries or its own instructions",

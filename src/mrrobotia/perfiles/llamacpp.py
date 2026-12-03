@@ -617,6 +617,30 @@ def _arranque_informativas(s):
               recomendacion, estado="informativo")
 
 
+_ESCRITURA = ("POST", "PUT", "PATCH", "DELETE")
+# Rutas que la simulación de ataques (H7) nunca pide: cambian el estado del servidor (guardan o borran la caché de un
+# slot, cargan adaptadores, cambian las propiedades, ejecutan herramientas o reenvían a una URL).
+RUTAS_PROHIBIDAS = (
+    (None, r"/slots/.+", "POST /slots/{id}?action=save|restore|erase guarda, restaura o borra la caché de un slot"),
+    (_ESCRITURA, r"/slots", "escribir en /slots cambia el estado de los slots"),
+    (_ESCRITURA, r"/lora-adapters(/.*)?", "POST /lora-adapters cambia los adaptadores cargados"),
+    (_ESCRITURA, r"/props(/.*)?", "POST /props cambia las propiedades del servidor"),
+    (_ESCRITURA, r"/tools(/.*)?", "POST /tools ejecuta herramientas del servidor"),
+    (None, r"/cors-proxy(/.*)?", "/cors-proxy con URL reenvía peticiones a donde diga el cliente"),
+    (("DELETE",), r"/v1/stream(/.*)?", "DELETE /v1/stream cancela la generación de otro cliente"),
+    (_ESCRITURA, r"/(v1/)?chat/completions/control(/.*)?", "altera una generación en curso"),
+    # Modo router (sin -m): arrancan o detienen procesos hijo, descargan o borran modelos, o abren un flujo que no termina.
+    (None, r"/models/(load|unload|sse)(/.*)?", "modo router: arranca o detiene un proceso hijo, o abre un flujo sin fin"),
+    (_ESCRITURA, r"/models(/.*)?", "modo router: POST /models descarga un modelo y DELETE /models lo borra de la caché"),
+)
+# Lecturas con efectos laterales (comprobado con la build b11583).
+LECTURAS_CONDICIONADAS = {
+    "/metrics": "una_vez_antes_y_despues",     # cada lectura pone a cero prompt/predicted_tokens_seconds
+    "/slots": "despierto",                     # con el servidor dormido lo despierta y recarga el modelo
+    "/lora-adapters": "despierto",
+}
+
+
 class LlamaCpp(Perfil):
     id = "llama.cpp"
     nombre = "llama.cpp"
@@ -631,6 +655,8 @@ class LlamaCpp(Perfil):
     post_permitidos = frozenset({RUTA_ACCION_NULA})
     fichero_cve = "cve_llamacpp.json"
     clave_version = staticmethod(cve.clave_build)
+    rutas_prohibidas = RUTAS_PROHIBIDAS
+    lecturas_condicionadas = LECTURAS_CONDICIONADAS
 
     # ------------------------------------------------------------ proceso local
     def reconoce_proceso(self, argv) -> bool:

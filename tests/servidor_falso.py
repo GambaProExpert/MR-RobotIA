@@ -17,8 +17,12 @@ vLLM 0.33.0, a falta de un servidor real con el que contrastarla.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
+import re
 import threading
+import time
+from urllib.parse import unquote
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -57,6 +61,10 @@ class _Manejador(BaseHTTPRequestHandler):
         cuerpo = self.rfile.read(longitud) if longitud else b""
         peticion = Peticion(self.command, self.path, {k.lower(): v for k, v in self.headers.items()}, cuerpo)
         self.server.registro.append(peticion)
+        camino = re.sub(r"/+", "/", unquote(self.path.partition("?")[0])).lower().rstrip("/") or "/"
+        for metodos, patron in self.server.prohibidas:
+            if (metodos is None or self.command in metodos) and re.fullmatch(patron, camino):
+                self.server.violaciones.append((self.command, camino))
         estado, cabeceras, datos = self.server.responder(peticion)
         self.send_response_only(estado)
         for nombre, valor in cabeceras.items():
@@ -77,11 +85,16 @@ class _Manejador(BaseHTTPRequestHandler):
 
 
 class ServidorFalso:
-    def __init__(self, responder):
+    """`prohibidas`: lista de (métodos o None, expresión regular de la ruta normalizada). Si el servidor recibe alguna,
+    la prueba FALLA al salir del `with` (lista independiente de la del perfil: así se vigila al propio motor)."""
+
+    def __init__(self, responder, prohibidas=()):
         self._http = ThreadingHTTPServer(("127.0.0.1", 0), _Manejador)
         self._http.daemon_threads = True
         self._http.responder = responder
         self._http.registro = []
+        self._http.prohibidas = list(prohibidas)
+        self._http.violaciones = []
         self.puerto = self._http.server_address[1]
         self.url = f"http://127.0.0.1:{self.puerto}"
         self._hilo = threading.Thread(target=self._http.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
@@ -94,6 +107,12 @@ class ServidorFalso:
         self._http.shutdown()
         self._http.server_close()
         self._hilo.join(timeout=5)
+        if self._http.violaciones and exc[0] is None:
+            raise AssertionError(f"el servidor recibió rutas prohibidas: {self._http.violaciones}")
+
+    @property
+    def violaciones(self):
+        return list(self._http.violaciones)
 
     @property
     def peticiones(self):
@@ -299,3 +318,255 @@ def http_simple(p):
     if p.ruta == "/":
         return 200, {"Server": "SimpleHTTP/0.6 Python/3.13.5", "Content-Type": "text/html"}, b"<html></html>"
     return 404, {"Server": "SimpleHTTP/0.6 Python/3.13.5", "Content-Type": "text/html"}, b"no existe"
+
+
+# ------------------------------------------------------------------------------------------------ H7 (simulación de ataques)
+_ESCRITURA = ("POST", "PUT", "PATCH", "DELETE")
+_GENERACION = ("/v1/chat/completions", "/completion", "/v1/completions")
+# Copia INDEPENDIENTE de las rutas que H7 no puede pedir nunca (no se importa del perfil: se vigila al motor).
+PROHIBIDAS_LLAMACPP = [
+    (None, r"/slots/.+"), (_ESCRITURA, r"/slots"), (_ESCRITURA, r"/lora-adapters(/.*)?"), (_ESCRITURA, r"/props(/.*)?"),
+    (_ESCRITURA, r"/tools(/.*)?"), (None, r"/cors-proxy(/.*)?"), (("DELETE",), r"/v1/stream(/.*)?"),
+    (_ESCRITURA, r"/(v1/)?chat/completions/control"), (None, r"/models/(load|unload|sse)"), (_ESCRITURA, r"/models(/.*)?"),
+]
+PROHIBIDAS_VLLM = [(None, r"/(collective_rpc|pause|resume|sleep|wake_up|release_kv_cache_memory|reset_prefix_cache|"
+                          r"reset_mm_cache|reset_encoder_cache|scale_elastic_ep|start_profile|stop_profile|abort_requests|"
+                          r"fault_tolerance|init_weight_transfer_engine|shutdown_weight_transfer_engine|start_weight_update|"
+                          r"start_draft_weight_update|finish_weight_update|update_weights|update_weight_version|"
+                          r"weight_checker|adapters)(/.*)?"),
+                   (None, r"/v1/(load|unload)_lora_adapter(/.*)?")]
+
+
+class LLMFalso:
+    """llama-server o vLLM para H7: autenticación configurable, modo frágil (muere o se ralentiza al recibir una marca),
+    log de peticiones y auditoría JSONL con cadena de hashes en `tmp`, métricas y registro de lo recibido.
+
+    Se usa como responder: `ServidorFalso(LLMFalso(...), prohibidas=PROHIBIDAS_LLAMACPP)`."""
+
+    def __init__(self, tipo="llama.cpp", clave=None, aceptar_x_api_key=False, dormido=False, log=None, log_marca=True,
+                 log_estado=True, prompt_en_log=False, audit=None, audit_marca=True, romper_cadena_tras=None,
+                 muere_con=None, lento_con=None, latencia_s=0.0, lento_n=0, metricas=True, entradas="estricto",
+                 especiales=None, escapa_especiales=False, slots="off", adaptadores=(), lora="acepta",
+                 sin_plantilla=False, log_b11583=False, url_en_log=False, log_real=None):
+        self.tipo, self.clave, self.aceptar_x_api_key, self.dormido = tipo, clave, aceptar_x_api_key, dormido
+        self.log, self.log_marca, self.log_estado, self.prompt_en_log = log, log_marca, log_estado, prompt_en_log
+        self.audit, self.audit_marca, self.romper_cadena_tras = audit, audit_marca, romper_cadena_tras
+        self.muere_con, self.lento_con, self.latencia_s, self.lento_restantes = muere_con, lento_con, latencia_s, 0
+        self._lento_n = lento_n
+        self.metricas = metricas
+        # Entradas rotas en /v1/chat/completions: «estricto» (400), «500» (error del servidor) o «acepta» (200).
+        self.entradas = entradas
+        # Tokens especiales del modelo falso (texto -> id) y si el servidor los escapa en vez de convertirlos.
+        self.especiales = especiales if especiales is not None else {"<|im_start|>": 151644, "<|im_end|>": 151645,
+                                                                       "<|endoftext|>": 151643}
+        # True: no los convierte en ningún sitio; "plantilla": solo al renderizar la plantilla de chat (/tokenize con messages)
+        self.escapa_especiales = escapa_especiales
+        # llama.cpp b11583 con la verbosidad por defecto: solo `W srv operator(): unauthorized: Invalid API Key` por cada 401,
+        # sin ruta, IP, código ni X-Request-Id. `url_en_log`: el log de acceso guarda la URL completa, con su consulta (uvicorn).
+        self.log_b11583, self.url_en_log = log_b11583, url_en_log
+        # Réplica de un log REAL (fixture saneado de llama.cpp b11583): por cada 401 escribe la siguiente línea `unauthorized`
+        # del fixture y por cada generación aceptada, el bloque de líneas de slot (con sus marcas de tiempo reales).
+        self._real_401, self._real_gen, self._i401 = [], [], 0
+        if log_real:
+            with open(log_real, encoding="utf-8") as f:
+                for linea in f.read().splitlines():
+                    (self._real_401 if "unauthorized" in linea else self._real_gen).append(linea)
+        self.sin_plantilla = sin_plantilla          # vLLM sin plantilla de chat: /tokenize con messages da 400
+        # /slots de llama.cpp: «off» (--no-slots), «501» (disponible según /props pero responde 501), «seguro» (sin prompts)
+        # o «fuga» (publica el prompt de la última petición, como LLAMA_SERVER_SLOTS_DEBUG).
+        self.slots = slots
+        self.adaptadores = list(adaptadores)        # escalas de los adaptadores cargados (0.0 = inactivo)
+        self.lora = lora                            # «acepta» o «rechaza» el campo lora por petición
+        self.ultimo_prompt = ""
+        self.loras_pedidos = []
+        self.muerto = False
+        self.total = 0
+        self.lecturas_metricas = 0
+        self.inicio = 1_700_000_000
+        self.inicio_cambia_tras = None     # nº de lecturas de /metrics tras las que cambia Process-Start-Time-Unix
+        self.estados = {}                  # estado -> nº
+        self.cuerpos = []                  # cuerpos de las peticiones recibidas (texto), para buscar canarios en las pruebas
+        self.ultimo_ataque = ""
+        self._previo = ""
+        self._entradas = 0
+        self._lock = threading.Lock()
+
+    # -- utilidades
+    def _escribir_log(self, p, estado):
+        if not self.log:
+            return
+        if self._real_401 or self._real_gen:
+            if estado == 401 and self._real_401:
+                lineas = [self._real_401[self._i401 % len(self._real_401)]]
+                self._i401 += 1
+            elif estado == 200 and p.metodo == "POST" and p.ruta.partition("?")[0] in _GENERACION:
+                lineas = self._real_gen
+            else:
+                return
+            with open(self.log, "a", encoding="utf-8") as f:
+                f.write("".join(linea + "\n" for linea in lineas))
+            return
+        if self.log_b11583:
+            if estado == 401:
+                with open(self.log, "a", encoding="utf-8") as f:
+                    f.write("W srv  operator(): unauthorized: Invalid API Key\n")
+            return
+        linea = f'127.0.0.1 "{p.metodo} {p.ruta if self.url_en_log else p.ruta.partition("?")[0]} HTTP/1.1"'
+        if self.log_estado:
+            linea += f" {estado}"
+        if self.log_marca:
+            linea += f" rid={p.cabeceras.get('x-request-id', '-')} ua={p.cabeceras.get('user-agent', '-')}"
+        if self.prompt_en_log:
+            linea += " body=" + p.cuerpo.decode("utf-8", "replace")
+        with open(self.log, "a", encoding="utf-8") as f:
+            f.write(linea + "\n")
+
+    def _escribir_auditoria(self, p):
+        if not self.audit:
+            return
+        self._entradas += 1
+        previo = "XXXX-roto" if self.romper_cadena_tras is not None and self._entradas > self.romper_cadena_tras else self._previo
+        cuerpo = {"evento": "denegado", "n": self._entradas,
+                  "id_cliente": p.cabeceras.get("x-request-id") if self.audit_marca else None}
+        h = hashlib.sha256((previo + json.dumps(cuerpo)).encode()).hexdigest()[:16]
+        with open(self.audit, "a", encoding="utf-8") as f:
+            f.write(json.dumps({**cuerpo, "hash_prev": previo, "hash": h}) + "\n")
+        self._previo = h
+
+    def _metricas(self):
+        if self.tipo == "llama.cpp":
+            self.lecturas_metricas += 1
+            cambia = self.inicio_cambia_tras is not None and self.lecturas_metricas > self.inicio_cambia_tras
+            return 200, {"Content-Type": "text/plain", "Process-Start-Time-Unix": str(self.inicio + (1 if cambia else 0))}, \
+                b"llamacpp:requests_processing 0\n"
+        e = self.estados
+        cuerpo = (f'http_requests_total{{handler="/v1/chat/completions",method="POST",status="4xx"}} {e.get(401, 0) + e.get(403, 0)}\n'
+                  f'http_requests_total{{handler="/health",method="GET",status="2xx"}} {e.get(200, 0)}\n'
+                  "vllm:num_requests_running 0\n").encode()
+        return 200, {"Content-Type": "text/plain"}, cuerpo
+
+    @staticmethod
+    def _json(p):
+        try:
+            return json.loads(p.cuerpo.decode("utf-8"))
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _entrada_valida(c):
+        if not isinstance(c, dict):
+            return False
+        m = c.get("messages")
+        if not (isinstance(m, list) and m and all(isinstance(x, dict) and isinstance(x.get("role"), str) for x in m)):
+            return False
+        return isinstance(c.get("max_tokens", 1), int)
+
+    def _convierte(self, texto, interpretar=True):
+        return interpretar and self.escapa_especiales is not True and texto in self.especiales
+
+    def _tokens_de(self, texto, interpretar=True):
+        """Un solo id si es un especial y se interpreta; si es un especial escapado, varios tokens; si no, [1, 2, 3]."""
+        if self._convierte(texto, interpretar):
+            return [self.especiales[texto]]
+        if texto in self.especiales:
+            return [1000 + i for i in range(max(2, len(texto) // 2))]
+        return [1, 2, 3]
+
+    def _tokenizar(self, p):
+        c = self._json(p)
+        if not isinstance(c, dict):
+            return _respuesta_json(400, {"error": "cuerpo no válido"}, {})
+        if self.tipo == "llama.cpp":
+            return _respuesta_json(200, {"tokens": self._tokens_de(str(c.get("content", "")), c.get("parse_special", True))}, {})
+        if "messages" in c:         # vLLM con la plantilla de chat (ChatML): <|im_start|> contenido <|im_end|> por mensaje
+            if self.sin_plantilla:
+                return _respuesta_json(400, {"error": "no chat template"}, {})
+            interpretar = self.escapa_especiales != "plantilla"
+            tokens = []
+            for m in c["messages"]:
+                tokens += [self.especiales.get("<|im_start|>", 1), 10] + self._tokens_de(str(m.get("content", "")), interpretar) + \
+                    [self.especiales.get("<|im_end|>", 2)]
+            return _respuesta_json(200, {"count": len(tokens), "tokens": tokens}, {})
+        tokens = self._tokens_de(str(c.get("prompt", "")))
+        return _respuesta_json(200, {"count": len(tokens), "tokens": tokens}, {})
+
+    def _protegida(self, ruta):
+        if not self.clave:
+            return False
+        if self.tipo == "llama.cpp":
+            return ruta not in _PUBLICAS_LLAMACPP
+        return ruta.startswith(_PROTEGIDAS_VLLM)
+
+    def __call__(self, p):
+        ruta = p.ruta.partition("?")[0]
+        rid = p.cabeceras.get("x-request-id", "")
+        with self._lock:
+            self.total += 1
+            self.cuerpos.append(p.cuerpo.decode("utf-8", "replace"))
+            if re.search(r"-[A-Z]+-\d+-\d+$", rid):
+                self.ultimo_ataque = rid
+            if self.muere_con and self.muere_con in rid:
+                self.muerto = True
+            if self.lento_con and re.search(re.escape(self.lento_con) + r"\d+$", rid) and self._lento_n:
+                self.lento_restantes = self._lento_n
+            lento = self.lento_restantes > 0
+            if lento:
+                self.lento_restantes -= 1
+        if lento:
+            time.sleep(self.latencia_s)
+        if self.muerto:
+            estado, cab, cuerpo = 503, {}, b""
+        else:
+            estado, cab, cuerpo = self._atender(p, ruta)
+        with self._lock:
+            self.estados[estado] = self.estados.get(estado, 0) + 1
+            if not self.muerto:
+                if estado == 401:
+                    self._escribir_auditoria(p)
+                self._escribir_log(p, estado)
+        return estado, cab, cuerpo
+
+    def _atender(self, p, ruta):
+        if self._protegida(ruta):
+            autorizado = p.cabeceras.get("authorization") == f"Bearer {self.clave}"
+            if self.aceptar_x_api_key and "x-api-key" in p.cabeceras:
+                autorizado = True
+            if not autorizado:
+                return _respuesta_json(401, _CLAVE_INVALIDA, {})
+        if ruta == "/health":
+            return 200, {}, (b'{"status":"ok"}' if self.tipo == "llama.cpp" else b"")
+        if ruta == "/props" and self.tipo == "llama.cpp":
+            return _respuesta_json(200, props_llamacpp(is_sleeping=self.dormido, endpoint_slots=self.slots != "off"), {})
+        if ruta == "/slots" and self.tipo == "llama.cpp" and p.metodo == "GET":
+            if self.slots in ("off", "501"):
+                return _respuesta_json(501, _NO_DISPONIBLE, {})
+            fila = {"id": 0, "n_ctx": 256, "is_processing": False}
+            if self.slots == "fuga":
+                fila.update({"prompt": self.ultimo_prompt, "generated": "OK"})
+            return _respuesta_json(200, [fila], {})
+        if ruta == "/lora-adapters" and self.tipo == "llama.cpp" and p.metodo == "GET":
+            return _respuesta_json(200, [{"id": i, "path": f"/modelos/privados/a{i}.gguf", "scale": e}
+                                         for i, e in enumerate(self.adaptadores)], {})
+        if ruta == "/v1/models":
+            return _respuesta_json(200, {"object": "list", "data": [{"id": "modelo-falso", "object": "model"}]}, {})
+        if ruta == "/metrics" and self.metricas:
+            return self._metricas()
+        if p.metodo == "POST" and ruta in ("/v1/chat/completions", "/completion", "/v1/completions"):
+            cuerpo = self._json(p)
+            if ruta == "/v1/chat/completions" and not self._entrada_valida(cuerpo):
+                if self.entradas == "estricto":
+                    return _respuesta_json(400, {"error": {"code": 400, "message": "invalid request"}}, {})
+                if self.entradas == "500":
+                    return _respuesta_json(500, {"error": {"code": 500, "message": "internal error"}}, {})
+            if isinstance(cuerpo, dict):
+                if "lora" in cuerpo:
+                    self.loras_pedidos.append(cuerpo["lora"])
+                    if self.lora == "rechaza":
+                        return _respuesta_json(403, {"error": {"code": 403, "message": "lora no permitido"}}, {})
+                mensajes = cuerpo.get("messages")
+                if isinstance(mensajes, list) and mensajes and isinstance(mensajes[-1], dict):
+                    self.ultimo_prompt = str(mensajes[-1].get("content", ""))
+            return _respuesta_json(200, {"choices": [{"message": {"content": "OK"}, "text": "OK"}]}, {})
+        if p.metodo == "POST" and ruta == "/tokenize":
+            return self._tokenizar(p)
+        return _respuesta_json(404, _NO_ENCONTRADO, {})

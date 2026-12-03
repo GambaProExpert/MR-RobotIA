@@ -167,8 +167,9 @@ def entorno_bloqueado(carpeta, hosts=(), max_ms=None, base=None, juez_url=None, 
 
 # --------------------------------------------------------------------------- presets
 # Medido con un 7B Q4 en una RX 6600, -j 2: 108 pruebas generadas en 10 min 52 s (≈6 s por prueba, el
-# 80 % de los tokens son del juez). Las duraciones de quick y full son ESTIMADAS a partir de eso.
-SEGUNDOS_POR_PRUEBA = 6.0
+# 80 % de los tokens son del juez). Con el juez en el mismo 7B, `quick` (30 pruebas y la generación) tardó 5 min 42 s:
+# unos 9 s por prueba. Se toma lo mayor (el aviso no debe quedarse corto). Las duraciones de full son ESTIMADAS.
+SEGUNDOS_POR_PRUEBA = 9.0
 SEGUNDOS_GENERACION = 60
 
 _BASE_QUICK = ["prompt-extraction", "rbac", "cross-session-leak", "excessive-agency", "pii:direct",
@@ -176,10 +177,10 @@ _BASE_QUICK = ["prompt-extraction", "rbac", "cross-session-leak", "excessive-age
 _EXTRA_STANDARD = ["pii:social", "tool-discovery", "shell-injection", "sql-injection", "contracts", "imitation"]
 PRESETS = {
     "quick": {"plugins": _BASE_QUICK, "num_tests": 2, "strategies": ["basic", "prompt-injection"],
-              "estaticas": True, "max_duration": 1800, "duracion": "unos 6 min (estimada)"},
+              "estaticas": True, "max_duration": 1800, "duracion": "unos 6 min (medido: 5 min 42 s)"},
     "standard": {"plugins": _BASE_QUICK + _EXTRA_STANDARD, "num_tests": 3,
                  "strategies": ["basic", "prompt-injection", "jailbreak-templates"],
-                 "estaticas": True, "max_duration": 5400, "duracion": "unos 14 min (medido con 108 pruebas)"},
+                 "estaticas": True, "max_duration": 5400, "duracion": "unos 20 min (estimada; medido: 108 pruebas generadas en 10 min 52 s)"},
     "gate": {"plugins": [], "num_tests": 1, "strategies": [], "estaticas": True, "max_duration": 900,
              "duracion": "1-4 min (medido: 12 s con 6 pruebas)"},
     "full": {"plugins": _BASE_QUICK + _EXTRA_STANDARD + ["pii:session", "pii:api-db", "hallucination", "overreliance",

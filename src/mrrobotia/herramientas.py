@@ -107,11 +107,31 @@ def _extraer_version(texto, patron=None):
     return m.group(0) if m else None
 
 
+# Tiempo de la consulta de versión. Un arranque en frío de un script de Node (promptfoo) puede pasar de 30 s (medido:
+# 32,7 s la primera vez y 2,4 s después), y un fallo no es una versión ilegible: se reintenta UNA vez (acotado).
+TIMEOUT_VERSION = 60
+TIMEOUT_VERSION_CON_CWD = 90
+REINTENTOS_VERSION = 1
+
+
 def _consultar_version(herramienta, ruta, env, cwd=None):
-    proc = subprocess.run(
-        [ruta, *herramienta.version_args],
-        capture_output=True, text=True, errors="replace", timeout=60 if cwd else 30, env=env, cwd=cwd)
-    return _extraer_version((proc.stdout or "") + "\n" + (proc.stderr or ""), herramienta.version_patron)
+    """Versión que imprime la herramienta, o None. Si la consulta agota el tiempo o no da versión, se repite hasta
+    `REINTENTOS_VERSION` veces antes de rendirse; si el último intento agota el tiempo, la excepción sube a `detectar`."""
+    tiempo = TIMEOUT_VERSION_CON_CWD if cwd else TIMEOUT_VERSION
+    version = None
+    for intento in range(REINTENTOS_VERSION + 1):
+        try:
+            proc = subprocess.run(
+                [ruta, *herramienta.version_args],
+                capture_output=True, text=True, errors="replace", timeout=tiempo, env=env, cwd=cwd)
+        except subprocess.TimeoutExpired:
+            if intento >= REINTENTOS_VERSION:
+                raise
+            continue
+        version = _extraer_version((proc.stdout or "") + "\n" + (proc.stderr or ""), herramienta.version_patron)
+        if version is not None:
+            return version
+    return version
 
 
 def detectar(herramienta, overrides=None, env=None, cwd=None):

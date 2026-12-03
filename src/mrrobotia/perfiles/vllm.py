@@ -579,6 +579,32 @@ def _arranque_fichero_config(s):
               "Revísalo a mano: puede contener opciones y claves.", estado="sin_concluir")
 
 
+# Rutas que la simulación de ataques (H7) nunca pide: cambian el estado del servidor (RPC a los trabajadores, pausa,
+# sueño, cachés, escalado, perfilador, pesos, aborto de peticiones) o los adaptadores LoRA. Todo lo de adaptadores es público desde el 21/11/2026 y sigue
+# prohibido porque cambia el estado del servidor.
+RUTAS_PROHIBIDAS = tuple(
+    (None, patron, motivo) for patron, motivo in (
+        (r"/collective_rpc(/.*)?", "ejecuta funciones arbitrarias en los trabajadores"),
+        (r"/pause(/.*)?", "pausa el motor"),
+        (r"/resume(/.*)?", "reanuda la generación"),
+        (r"/sleep(/.*)?", "duerme el motor y libera la memoria"),
+        (r"/wake_up(/.*)?", "despierta el motor"),
+        (r"/release_kv_cache_memory(/.*)?", "libera la memoria de la caché KV"),
+        (r"/reset_(prefix|mm|encoder)_cache(/.*)?", "vacía una caché del motor"),
+        (r"/scale_elastic_ep(/.*)?", "reescala el paralelismo experto"),
+        (r"/(start|stop)_profile(/.*)?", "arranca o para el perfilador"),
+        (r"/abort_requests(/.*)?", "aborta las peticiones en curso"),
+        (r"/fault_tolerance(/.*)?", "aplica acciones de tolerancia a fallos"),
+        (r"/(init|shutdown)_weight_transfer_engine(/.*)?", "arranca o para la transferencia de pesos"),
+        (r"/(start|start_draft|finish)_weight_update(/.*)?", "actualiza los pesos del modelo"),
+        (r"/update_weights?(_version)?(/.*)?", "actualiza los pesos del modelo o su versión"),
+        (r"/weight_checker(/.*)?", "comprueba los pesos en los trabajadores"),
+        (r"/v1/load_lora_adapter(/.*)?", "carga un adaptador LoRA"),
+        (r"/v1/unload_lora_adapter(/.*)?", "descarga un adaptador LoRA"),
+        (r"/adapters(/.*)?", "gestiona adaptadores LoRA"),
+    ))
+
+
 class Vllm(Perfil):
     id = "vllm"
     nombre = "vLLM"
@@ -592,6 +618,7 @@ class Vllm(Perfil):
     fichero_cve = "cve_vllm.json"
     clave_version = staticmethod(cve.clave_pep440)
     abreviaturas = True
+    rutas_prohibidas = RUTAS_PROHIBIDAS
 
     # ------------------------------------------------------------ proceso local
     def reconoce_proceso(self, argv) -> bool:

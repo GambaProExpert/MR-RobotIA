@@ -91,3 +91,41 @@ def test_modulo_herramienta_disponible_antepone_version():
     assert len(hallazgos) == 2
     assert hallazgos[0].id == "MX-VERSION"
     assert hallazgos[1].id == "MX-TEST"
+
+
+# ------------------------------------------------------------------------------ consulta de versión: reintento acotado
+def _version_con_fallo_inicial(tmp_path, modo):
+    """Script que falla la primera vez (se queda colgado o no imprime versión) y a la segunda da la versión."""
+    marca = tmp_path / "ya"
+    guion = tmp_path / "ver.py"
+    guion.write_text(
+        "import sys, time, pathlib\n"
+        f"m = pathlib.Path({str(marca)!r})\n"
+        "if not m.exists():\n"
+        "    m.write_text('x')\n"
+        f"    {'time.sleep(30)' if modo == 'cuelga' else 'print(\"arrancando\"); sys.exit(0)'}\n"
+        "print('1.2.3')\n", encoding="utf-8")
+    return guion
+
+
+def test_version_se_reintenta_si_la_primera_consulta_agota_el_tiempo(tmp_path, monkeypatch):
+    from mrrobotia import herramientas
+    monkeypatch.setattr(herramientas, "TIMEOUT_VERSION", 2)
+    guion = _version_con_fallo_inicial(tmp_path, "cuelga")
+    H = Herramienta("py", "python", version_args=(str(guion),))
+    det = detectar(H, overrides={"py": {"path": sys.executable}})
+    assert det.version == "1.2.3"
+
+
+def test_version_se_reintenta_si_la_primera_no_da_version(tmp_path):
+    guion = _version_con_fallo_inicial(tmp_path, "vacia")
+    H = Herramienta("py", "python", version_args=(str(guion),))
+    assert detectar(H, overrides={"py": {"path": sys.executable}}).version == "1.2.3"
+
+
+def test_el_reintento_esta_acotado(tmp_path, monkeypatch):
+    from mrrobotia import herramientas
+    monkeypatch.setattr(herramientas, "TIMEOUT_VERSION", 1)
+    H = Herramienta("py", "python", version_args=("-c", "import time; time.sleep(20)"))
+    det = detectar(H, overrides={"py": {"path": sys.executable}})
+    assert det.disponible and det.version is None and det.error == "TimeoutExpired"

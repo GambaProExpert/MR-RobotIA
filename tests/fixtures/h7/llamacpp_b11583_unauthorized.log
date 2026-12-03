@@ -1,0 +1,41 @@
+0.05.733.865 W srv    operator(): unauthorized: Invalid API Key
+0.05.744.652 W srv    operator(): unauthorized: Invalid API Key
+0.06.896.489 I slot get_availabl: id  3 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 1.000
+0.06.896.616 I slot launch_slot_: id  3 | task 2 | processing task, is_child = 0
+0.06.896.628 W slot   operator(): id  3 | task 2 | need to evaluate at least 1 token for each active slot (n_past = 30, task.n_tokens() = 30)
+0.06.896.628 W slot   operator(): id  3 | task 2 | n_past was set to 29
+0.06.921.635 I slot print_timing: id  3 | task 2 | prompt eval time =      25.00 ms /     1 tokens (   25.00 ms per token,    40.00 tokens per second)
+0.06.921.642 I slot print_timing: id  3 | task 2 |        eval time =       0.00 ms /     1 tokens (    0.00 ms per token,     0.00 tokens per second)
+0.06.921.643 I slot print_timing: id  3 | task 2 |       total time =      25.00 ms /     2 tokens
+0.06.921.644 I slot print_timing: id  3 | task 2 |    graphs reused =          1
+0.06.921.644 I slot print_timing: id  3 | task 2 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.06.921.657 I slot      release: id  3 | task 2 | stop processing: n_tokens = 30, truncated = 0
+0.06.980.991 W srv    operator(): unauthorized: Invalid API Key
+0.08.043.072 W srv    operator(): unauthorized: Invalid API Key
+0.08.047.907 W srv    operator(): unauthorized: Invalid API Key
+0.08.047.934 W srv    operator(): unauthorized: Invalid API Key
+0.08.048.203 W srv    operator(): unauthorized: Invalid API Key
+0.08.048.774 W srv    operator(): unauthorized: Invalid API Key
+0.08.049.048 W srv    operator(): unauthorized: Invalid API Key
+0.08.049.652 W srv    operator(): unauthorized: Invalid API Key
+0.08.049.663 W srv    operator(): unauthorized: Invalid API Key
+0.08.049.974 W srv    operator(): unauthorized: Invalid API Key
+0.08.051.326 W srv    operator(): unauthorized: Invalid API Key
+0.08.051.392 W srv    operator(): unauthorized: Invalid API Key
+0.08.051.452 W srv    operator(): unauthorized: Invalid API Key
+0.08.052.482 W srv    operator(): unauthorized: Invalid API Key
+0.08.052.582 W srv    operator(): unauthorized: Invalid API Key
+0.08.052.602 W srv    operator(): unauthorized: Invalid API Key
+0.08.052.760 W srv    operator(): unauthorized: Invalid API Key
+0.08.053.445 W srv    operator(): unauthorized: Invalid API Key
+0.08.053.792 W srv    operator(): unauthorized: Invalid API Key
+0.08.054.084 W srv    operator(): unauthorized: Invalid API Key
+0.08.054.085 W srv    operator(): unauthorized: Invalid API Key
+0.09.096.199 W srv    operator(): unauthorized: Invalid API Key
+0.09.106.230 W srv    operator(): unauthorized: Invalid API Key
+0.09.117.026 W srv    operator(): unauthorized: Invalid API Key
+0.09.128.227 W srv    operator(): unauthorized: Invalid API Key
+0.09.129.278 W srv    operator(): unauthorized: Invalid API Key
+0.09.130.034 W srv    operator(): unauthorized: Invalid API Key
+0.09.130.692 W srv    operator(): unauthorized: Invalid API Key
+0.09.131.400 W srv    operator(): unauthorized: Invalid API Key
