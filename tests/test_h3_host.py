@@ -6,6 +6,7 @@ dict fabricado) y las rutas de ejecución se simulan sustituyendo
 `herramientas.ejecutar`. Nada se descarga ni se ejecuta contra disco real.
 """
 import json
+import os
 import types
 
 from mrrobotia import herramientas
@@ -197,3 +198,80 @@ def test_trivy_error_distinto_sigue_siendo_error(tmp_path, monkeypatch):
     monkeypatch.setattr(herramientas, "ejecutar", lambda *a, **k: Resultado(1, "", "permission denied", False, None))
     hallazgos = H3Host()._auditar({"trivy_host": {"path": str(tmp_path)}}, _DET)
     assert hallazgos[0].id == "H3-HOST-ERROR"
+
+
+# --- revisión 0.17.1 ----------------------------------------------------------------------
+def _trivy(monkeypatch, salida, ordenes=None):
+    def ejecutar(cmd, **k):
+        if ordenes is not None:
+            ordenes.append(cmd)
+        return Resultado(0, json.dumps(salida), "", False, None)
+    monkeypatch.setattr(herramientas, "ejecutar", ejecutar)
+
+
+def test_sin_paquetes_que_cruzar_no_es_limpio_sin_mas(tmp_path, monkeypatch):
+    """Una carpeta sin manifiestos de dependencias (este repositorio, validado en real) daba «limpio» sin haber
+    cruzado ni un paquete con la base de CVE."""
+    _trivy(monkeypatch, {"SchemaVersion": 2, "ArtifactName": "."})
+    hallazgos = H3Host()._auditar({"trivy_host": {"path": str(tmp_path)}}, _DET)
+    por_id = {h.id: h for h in hallazgos}
+    assert por_id["H3-HOST-SIN-PAQUETES"].estado == "sin_concluir"
+    assert "0 con paquetes" in por_id["H3-HOST-LIMPIO"].evidencia
+
+
+def test_con_manifiesto_sin_cve_si_es_limpio(tmp_path, monkeypatch):
+    _trivy(monkeypatch, {"Results": [{"Target": "requirements.txt", "Class": "lang-pkgs", "Type": "pip"}]})
+    ids = [h.id for h in H3Host()._auditar({"trivy_host": {"path": str(tmp_path)}}, _DET)]
+    assert "H3-HOST-LIMPIO" in ids and "H3-HOST-SIN-PAQUETES" not in ids
+
+
+def test_sin_escaner_de_vulnerabilidades_no_se_pide_paquetes(tmp_path, monkeypatch):
+    _trivy(monkeypatch, {"Results": []})
+    ids = [h.id for h in H3Host()._auditar({"trivy_host": {"path": str(tmp_path), "scanners": "secret"}}, _DET)]
+    assert "H3-HOST-SIN-PAQUETES" not in ids
+
+
+def test_scanners_y_severity_como_cadena_o_lista(tmp_path, monkeypatch):
+    """Antes «scanners»: "vuln,secret" se convertía en «v,u,l,n,,,s,...» y «severity» como lista rompía la orden."""
+    ordenes = []
+    _trivy(monkeypatch, {"Results": []}, ordenes)
+    H3Host()._auditar({"trivy_host": {"path": str(tmp_path), "scanners": "vuln,secret",
+                                      "severity": ["CRITICAL", "HIGH"]}}, _DET)
+    cmd = ordenes[0]
+    assert cmd[cmd.index("--scanners") + 1] == "vuln,secret" and cmd[cmd.index("--severity") + 1] == "CRITICAL,HIGH"
+    assert all(isinstance(x, str) for x in cmd)
+
+
+def test_tools_nulo_y_salida_no_objeto_no_revientan(tmp_path, monkeypatch):
+    _trivy(monkeypatch, {"Results": []})
+    H3Host()._auditar({"trivy_host": {"path": str(tmp_path)}, "tools": None}, _DET)
+    _trivy(monkeypatch, None)
+    (h,) = H3Host()._auditar({"trivy_host": {"path": str(tmp_path)}}, _DET)
+    assert h.id == "H3-HOST-ERROR"
+
+
+def test_ruta_declarada_que_no_existe_lo_dice(tmp_path):
+    (h,) = H3Host()._auditar({"trivy_host": {"path": str(tmp_path / "no_existe")}}, _DET)
+    assert h.id == "H3-HOST-SIN-RUTA" and "no existe" in h.titulo and h.estado == "sin_concluir"
+
+
+def test_ruta_que_empieza_por_guion_no_se_pasa_a_trivy(monkeypatch):
+    """Antes iba como último argumento de `trivy fs` y podía leerse como una opción."""
+    monkeypatch.setattr(herramientas, "ejecutar", lambda *a, **k: (_ for _ in ()).throw(AssertionError("trivy lanzado")))
+    hallazgos = H3Host()._auditar({"trivy_host": {"path": "--config=/etc"}}, _DET)
+    assert [h.id for h in hallazgos] == ["H3-HOST-ERROR"] and hallazgos[0].estado == "sin_concluir"
+
+
+def test_trivy_sin_telemetria_ni_consulta_de_version(tmp_path, monkeypatch):
+    """Medido en la prueba de la release: con --offline-scan Trivy 0.76.2 seguía saliendo a Internet (consulta de
+    versión y telemetría). El escaneo debe llevar las dos cortadas en su entorno."""
+    vistos = {}
+
+    def ejecutar(cmd, **k):
+        vistos.update(k)
+        return Resultado(0, json.dumps({"Results": []}), "", False, None)
+    monkeypatch.setattr(herramientas, "ejecutar", ejecutar)
+    H3Host()._auditar({"trivy_host": {"path": str(tmp_path)}}, _DET)
+    env = vistos["env"]
+    assert env["TRIVY_SKIP_VERSION_CHECK"] == "true" and env["TRIVY_DISABLE_TELEMETRY"] == "true"
+    assert env.get("PATH") == os.environ.get("PATH")          # hereda el resto del entorno

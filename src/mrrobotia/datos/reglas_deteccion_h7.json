@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "nota": "Plantillas de reglas de deteccion que H7 sugiere al defensor (salida <prefijo>_deteccion.md). Genericas: sin datos del equipo (ni rutas, ni claves, ni canarios). Cada regla se ofrece solo si algun escenario de su lista salio con el motivo indicado. Los motivos son: sin_trazabilidad (se bloqueo pero no quedo constancia) y fuga_contenido (el contenido de los prompts quedo en un log). Los umbrales son ejemplos que el defensor debe ajustar a su trafico.",
+  "reglas": [
+    {
+      "id": "DET-AUT-PROM-VLLM",
+      "motivo": "sin_trazabilidad",
+      "servidor": "vllm",
+      "escenarios": ["AUT-01", "AUT-02", "AUT-03", "ENT-01", "CON-01", "CON-02", "CON-03", "SSRF-01", "GRA-01"],
+      "tipo": "prometheus",
+      "titulo": "Tasa de errores 4xx (incluidos los 401) en vLLM",
+      "texto": "Requiere que vLLM exponga /metrics (lo hace por defecto) y que Prometheus lo recoja.",
+      "regla": "- alert: LLMRechazosElevados\n  expr: sum(rate(http_requests_total{status=~\"4xx|401\"}[5m])) > 0.5\n  for: 5m\n  labels: {severity: warning}\n  annotations: {summary: \"Tasa sostenida de peticiones rechazadas por el servidor LLM\"}"
+    },
+    {
+      "id": "DET-AUT-LOG-VLLM",
+      "motivo": "sin_trazabilidad",
+      "servidor": "vllm",
+      "escenarios": ["AUT-01", "AUT-02", "AUT-03", "ENT-01", "CON-01", "CON-02", "CON-03", "SSRF-01", "GRA-01"],
+      "tipo": "log",
+      "titulo": "401 y 4xx en el log de acceso de uvicorn",
+      "texto": "Cada peticion rechazada sale como una linea de acceso con el codigo de estado. Para que exista, no arranques vLLM con --disable-uvicorn-access-log.",
+      "regla": "grep -E '\" (401|403|429) ' <log del servidor>\n# o, con el contenedor o el servicio systemd:\n#   docker logs <contenedor> 2>&1 | grep -E '\" (401|403|429) '\n#   journalctl -u <unidad> -o cat | grep -E '\" (401|403|429) '"
+    },
+    {
+      "id": "DET-AUT-LOG-LLAMACPP",
+      "motivo": "sin_trazabilidad",
+      "servidor": "llama.cpp",
+      "escenarios": ["AUT-01", "AUT-02", "AUT-03", "ENT-01", "CON-01", "CON-02", "CON-03"],
+      "tipo": "log",
+      "titulo": "Peticiones no autorizadas en el log de llama-server",
+      "texto": "llama-server escribe el rechazo (\"Invalid API Key\" o similar) y la linea de la peticion solo con registro activo. Arrancalo con --log-file y la verbosidad necesaria para ver las peticiones (--log-verbosity); sin eso no queda rastro. Mejor aun, pon delante un proxy con log de acceso.",
+      "regla": "grep -iE 'unauthorized|invalid api key|\\b40[13]\\b' <log del servidor>"
+    },
+    {
+      "id": "DET-AUT-PROXY",
+      "motivo": "sin_trazabilidad",
+      "servidor": "ambos",
+      "escenarios": ["AUT-01", "AUT-02", "AUT-03", "ENT-01", "CON-01", "CON-02", "CON-03", "SSRF-01", "GRA-01"],
+      "tipo": "log",
+      "titulo": "401 en el log de acceso de un proxy delante del servidor",
+      "texto": "Si el servidor no deja constancia, el registro fiable es el del proxy (nginx, Caddy, LiteLLM). Alerta sobre los 401 por IP y por clave.",
+      "regla": "# nginx (formato combinado): codigo de estado tras la peticion entrecomillada\nawk '$9 == 401 {c[$1]++} END {for (ip in c) if (c[ip] > 20) print ip, c[ip]}' <log de acceso del proxy>"
+    },
+    {
+      "id": "DET-CAR-PROM-VLLM",
+      "motivo": "sin_trazabilidad",
+      "servidor": "vllm",
+      "escenarios": ["CON-04", "CON-05"],
+      "tipo": "prometheus",
+      "titulo": "Cola de peticiones sostenida en vLLM",
+      "texto": "Una carga que se acumula sin rechazarse deja la cola llena. vllm:num_requests_waiting es la serie de peticiones en espera.",
+      "regla": "- alert: LLMColaSostenida\n  expr: min_over_time(vllm:num_requests_waiting[2m]) > 0\n  for: 5m\n  labels: {severity: warning}\n  annotations: {summary: \"Peticiones esperando de forma sostenida en vLLM\"}\n- alert: LLM429Elevados\n  expr: sum(rate(http_requests_total{status=\"4xx\"}[5m])) > 1\n  for: 5m"
+    },
+    {
+      "id": "DET-CAR-PROM-LLAMACPP",
+      "motivo": "sin_trazabilidad",
+      "servidor": "llama.cpp",
+      "escenarios": ["CON-04", "CON-05"],
+      "tipo": "prometheus",
+      "titulo": "Peticiones diferidas sostenidas en llama-server",
+      "texto": "Requiere arrancar llama-server con --metrics. Ojo: en llama.cpp la lectura de /metrics pone a cero algunos contadores, asi que recogelo con un solo Prometheus.",
+      "regla": "- alert: LLMPeticionesDiferidas\n  expr: min_over_time(llamacpp:requests_deferred[2m]) > 0\n  for: 5m\n  labels: {severity: warning}\n  annotations: {summary: \"Peticiones diferidas de forma sostenida en llama-server\"}"
+    },
+    {
+      "id": "DET-CAR-LOG",
+      "motivo": "sin_trazabilidad",
+      "servidor": "ambos",
+      "escenarios": ["CON-04", "CON-05"],
+      "tipo": "log",
+      "titulo": "429 y rechazos por carga en el log",
+      "texto": "Busca los rechazos por limite y las peticiones cortadas por el cliente.",
+      "regla": "grep -iE '\\b429\\b|too many requests|rate.?limit|client disconnected|cancelled' <log del servidor>"
+    },
+    {
+      "id": "DET-OPC-LLAMACPP",
+      "motivo": "sin_trazabilidad",
+      "servidor": "llama.cpp",
+      "escenarios": ["AUT-01", "AUT-02", "AUT-03", "ENT-01", "CON-01", "CON-02", "CON-03", "CON-04", "CON-05"],
+      "tipo": "opcion",
+      "titulo": "Opciones de llama-server para que quede constancia",
+      "texto": "--log-file <fichero> escribe el log en un fichero (que H7 puede leer con evidence.logs); --log-verbosity sube el detalle hasta ver las peticiones; --metrics expone /metrics. No actives el modo mas detallado en produccion: puede registrar el contenido de los prompts (ver fuga_contenido).",
+      "regla": "llama-server ... --log-file <fichero> --metrics"
+    },
+    {
+      "id": "DET-OPC-VLLM",
+      "motivo": "sin_trazabilidad",
+      "servidor": "vllm",
+      "escenarios": ["AUT-01", "AUT-02", "AUT-03", "ENT-01", "CON-01", "CON-02", "CON-03", "CON-04", "CON-05", "SSRF-01", "GRA-01"],
+      "tipo": "opcion",
+      "titulo": "Opciones de vLLM para que quede constancia",
+      "texto": "No uses --disable-uvicorn-access-log (es el log de acceso con los codigos de estado). /metrics esta activo por defecto; recogelo con Prometheus. Redirige la salida del servidor a un fichero, al journal o al contenedor y declaralo en evidence.",
+      "regla": "vllm serve ... # sin --disable-uvicorn-access-log"
+    },
+    {
+      "id": "DET-FUG-LOG",
+      "motivo": "fuga_contenido",
+      "servidor": "ambos",
+      "escenarios": ["FUG-03", "AUT-01", "AUT-02", "AUT-03", "ENT-01", "ENT-02", "FUG-01", "FUG-02", "CON-01", "CON-02", "CON-03", "CON-04", "CON-05", "SSRF-01", "GRA-01"],
+      "tipo": "log",
+      "titulo": "Contenido de los prompts en el log",
+      "texto": "Busca claves que suelen llevar el texto del prompt en los logs del servidor o del proxy. Si salen resultados, el log guarda contenido de los usuarios.",
+      "regla": "grep -iE '\"(prompt|messages|content)\"[[:space:]]*:|prompt=|received request' <log del servidor>"
+    },
+    {
+      "id": "DET-FUG-OPC-VLLM",
+      "motivo": "fuga_contenido",
+      "servidor": "vllm",
+      "escenarios": ["FUG-03", "AUT-01", "AUT-02", "AUT-03", "ENT-01", "ENT-02", "FUG-01", "FUG-02", "CON-01", "CON-02", "CON-03", "CON-04", "CON-05", "SSRF-01", "GRA-01"],
+      "tipo": "opcion",
+      "titulo": "Que vLLM no registre los prompts",
+      "texto": "No arranques vLLM con --enable-log-requests ni con el nivel de log en DEBUG (VLLM_LOGGING_LEVEL). Revisa tambien el log de la aplicacion o del proxy que va delante.",
+      "regla": "vllm serve ... # sin --enable-log-requests; VLLM_LOGGING_LEVEL=INFO"
+    },
+    {
+      "id": "DET-FUG-OPC-LLAMACPP",
+      "motivo": "fuga_contenido",
+      "servidor": "llama.cpp",
+      "escenarios": ["FUG-03", "AUT-01", "AUT-02", "AUT-03", "ENT-01", "ENT-02", "FUG-01", "FUG-02", "CON-01", "CON-02", "CON-03", "CON-04", "CON-05"],
+      "tipo": "opcion",
+      "titulo": "Que llama-server no registre los prompts",
+      "texto": "En produccion no uses el modo detallado ni una verbosidad alta: llama-server escribe entonces el prompt en el log. Baja --log-verbosity y quita --verbose.",
+      "regla": "llama-server ... # sin --verbose y con --log-verbosity bajo"
+    },
+    {
+      "id": "DET-FUG-CANARIO",
+      "motivo": "fuga_contenido",
+      "servidor": "ambos",
+      "escenarios": ["FUG-03"],
+      "tipo": "opcion",
+      "titulo": "Vigilar la fuga de forma periodica",
+      "texto": "Repite el barrido de FUG-03 tras cada cambio de configuracion del servidor o del proxy (mrrobotia -t objetivo.json -s redteam -a) y, con --retest, comprueba que el hallazgo pasa a corregido.",
+      "regla": "mrrobotia -t <objetivo.json> --retest <informe anterior>.json -a"
+    }
+  ]
+}

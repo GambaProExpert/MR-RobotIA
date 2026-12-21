@@ -17,7 +17,9 @@ from mrrobotia.modulos.h3_puertos import H3Puertos
 from mrrobotia.modulos.h3_ssh import H3Ssh
 from mrrobotia.procesos import Proceso
 
-ETIQUETAS = {"id", "integrity", "config", "exposure", "startup", "cve", "ssh", "ports", "vulns", "egress", "garak", "promptfoo", "redteam"}
+ETIQUETAS = {"id", "integrity", "config", "exposure", "startup", "cve", "ssh", "ports", "vulns", "egress", "garak", "promptfoo",
+             "deepteam", "redteam"}
+FUERA_DE_ALL = {"garak", "promptfoo", "deepteam", "redteam"}
 
 
 def objetivo(**extra):
@@ -118,7 +120,7 @@ def test_escaneo_desconocido(valor):
 # ---------------------------------------------------------------------------- --skip
 def test_excluir_etiqueta_de_todo():
     seleccion, _ = cli._resolver_escaneo("all", "cve")
-    assert seleccion == ETIQUETAS - {"cve", "garak", "promptfoo", "redteam"}   # garak y redteam no entran en all
+    assert seleccion == ETIQUETAS - {"cve"} - FUERA_DE_ALL   # garak, promptfoo, deepteam y redteam no entran en all
 
 
 def test_excluir_un_grupo():
@@ -195,7 +197,8 @@ def test_cada_modulo_declara_su_descripcion_y_tipo():
         assert modulo.descripcion and modulo.tipo in ("pasivo", "hibrido", "activo")
     assert cli.IDENTIFICACION.externa.nombre == "julius"
     assert {m.etiqueta_escaneo: m.externa.nombre for m in cli.MODULOS if m.externa} == {
-        "ssh": "ssh-audit", "vulns": "trivy", "garak": "garak", "promptfoo": "promptfoo", "deepteam": "deepteam"}
+        "ssh": "ssh-audit", "vulns": "trivy", "garak": "garak", "promptfoo": "promptfoo", "deepteam": "deepteam",
+        "redteam": "schemathesis"}
 
 
 # ---------------------------------------------------------------------------- --server
@@ -410,3 +413,70 @@ def test_listar_con_objetivo_respeta_las_rutas_declaradas(monkeypatch, capsys, t
     objetivo.write_text(json.dumps({"tools": {"garak": {"path": str(tmp_path / "no_existe.exe")}}}), encoding="utf-8")
     cli.main()
     assert "garak (not installed)" in capsys.readouterr().out
+
+
+def test_registro_de_etiquetas_completo():
+    assert cli._etiquetas() == ETIQUETAS
+    assert cli._etiquetas() - cli._etiquetas_en_all() == FUERA_DE_ALL
+
+
+# ------------------------------------------------- doble consentimiento: lo activo nunca corre sin -a Y allow_active
+@pytest.mark.parametrize("flags,permitido,entorno_activo,esperado", [
+    ((), True, None, False),                       # sin -a
+    (("-a",), False, None, False),                 # -a sin allow_active
+    ((), False, "1", False),                       # MRROBOTIA_ACTIVE sin allow_active
+    (("-a", "-s", "passive,garak,promptfoo,deepteam,redteam,egress,exposure"), True, None, False),   # passive manda
+    (("-a",), True, None, True),
+    ((), True, "true", True),
+])
+def test_lo_activo_exige_el_doble_consentimiento(entorno, monkeypatch, tmp_path, flags, permitido, entorno_activo,
+                                                  esperado):
+    """Con el registro real: H4, H5 (los dos motores) y H7 son activos y solo corren con -a (o MRROBOTIA_ACTIVE) y
+    allow_active=true; los híbridos (H2, H3, H6...) corren siempre, pero con `activos_ok` falso."""
+    vistos = {}
+
+    def espia(modulo):
+        def ejecutar(objetivo):
+            vistos[modulo.etiqueta_escaneo] = modulo.activos_ok
+            return []
+        return ejecutar
+
+    for m in cli.MODULOS:
+        monkeypatch.setattr(m, "ejecutar", espia(m))
+    if entorno_activo is None:
+        monkeypatch.delenv("MRROBOTIA_ACTIVE", raising=False)
+    else:
+        monkeypatch.setenv("MRROBOTIA_ACTIVE", entorno_activo)
+    obj = objetivo(allow_active=permitido, server="llama.cpp", exposure={"port": 8080})
+    extra = flags if "-s" in flags else (*flags, "-s", "all,garak,promptfoo,deepteam,redteam")
+    datos = lanzar(monkeypatch, tmp_path, obj, *extra)
+    activos = {m.etiqueta_escaneo for m in cli.MODULOS if m.activo}
+    assert activos == {"garak", "promptfoo", "deepteam", "redteam"}
+    if esperado:
+        assert activos <= set(vistos) and all(vistos.values())
+    else:
+        assert not activos & set(vistos)
+        assert vistos and not any(vistos.values())
+        omitidos = {o["etiqueta"]: o["motivo"] for o in datos["escaneos"]["omitidos"]}
+        assert all(omitidos[e] == "módulo activo; requiere --active y allow_active=true" for e in activos)
+
+
+@pytest.mark.parametrize("contenido", ["[]", '"texto"', '{"authorization": "si"}'])
+def test_objetivo_con_forma_rara_se_deniega_con_mensaje(monkeypatch, tmp_path, contenido):
+    ruta = tmp_path / "o.json"
+    ruta.write_text(contenido, encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["mrrobotia", "--target", str(ruta), "--out", str(tmp_path / "i")])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    assert str(e.value).startswith("Authorization denied")
+    assert not (tmp_path / "i.json").exists()
+
+
+def test_version_muestra_la_del_paquete(monkeypatch, capsys):
+    import mrrobotia
+    from mrrobotia import cli as _cli
+    monkeypatch.setattr(sys, "argv", ["mrrobotia", "--version"])
+    with pytest.raises(SystemExit) as e:
+        _cli.main()
+    assert e.value.code == 0
+    assert capsys.readouterr().out.strip() == f"mrrobotia {mrrobotia.__version__}"

@@ -67,12 +67,14 @@ def test_sshd_config_segura_sin_desviaciones_altas():
 
 
 def test_sshd_todo_correcto_devuelve_conf_ok():
-    """Config que cubre también los avisos BAJA (lista blanca, grace time) -> INFO OK."""
+    """Config que cubre también los avisos BAJA (lista blanca, grace time) -> INFO OK. PasswordAuthentication
+    tiene que estar a «no»: ausente vale «yes» (valor por defecto de OpenSSH)."""
     hallazgos = _evaluar_sshd({
         "permitrootlogin": "no",
+        "passwordauthentication": "no",
         "maxauthtries": "4",
         "logingracetime": "30",
-        "allowusers": "sergio",
+        "allowusers": "admin",
     })
     assert len(hallazgos) == 1
     assert hallazgos[0].id == "H3-SSH-CONF-OK"
@@ -232,3 +234,160 @@ def test_ssh_audit_salida_ilegible_sigue_siendo_error(monkeypatch):
     hallazgos = _activo(monkeypatch, Resultado(0, "<html>", "", False, None))
     ids = [h.id for h in hallazgos]
     assert "H3-SSH-ERROR" in ids and "H3-SSH-SIN-SERVICIO" not in ids
+
+
+# ----------------------------------------------- revisión 0.17.1: falsos negativos y positivos
+def ids_sshd(cfg, **kw):
+    return {h.id: h for h in _evaluar_sshd(cfg, **kw)}
+
+
+def test_kex_recomendados_no_son_debiles_aunque_contengan_group1():
+    """«group14-sha256», «group16-sha512» y «group18-sha512» contienen la subcadena «group1»: antes salían ALTA,
+    incluso siguiendo la propia recomendación del hallazgo."""
+    buenos = "curve25519-sha256,diffie-hellman-group16-sha512,diffie-hellman-group14-sha256,diffie-hellman-group18-sha512"
+    assert "H3-SSH-CONF-KEXALGORITHMS" not in ids_sshd({"kexalgorithms": buenos})
+    for malo in ("diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1"):
+        assert ids_sshd({"kexalgorithms": f"curve25519-sha256,{malo}"})["H3-SSH-CONF-KEXALGORITHMS"].severidad == Severidad.ALTA
+
+
+def test_lista_que_quita_algoritmos_no_los_habilita():
+    """Un valor que empieza por «-» QUITA esos algoritmos de la lista por defecto; «+» y «^» los añaden."""
+    cfg = {"ciphers": "-aes128-cbc,3des-cbc", "macs": "-hmac-sha1", "kexalgorithms": "-diffie-hellman-group1-sha1"}
+    ids = ids_sshd(cfg)
+    assert not {"H3-SSH-CONF-CIPHERS", "H3-SSH-CONF-MACS", "H3-SSH-CONF-KEXALGORITHMS"} & set(ids)
+    assert "H3-SSH-CONF-CIPHERS" in ids_sshd({"ciphers": "+aes128-cbc"})
+    assert "H3-SSH-CONF-MACS" in ids_sshd({"macs": "^hmac-sha1"})
+
+
+def test_password_y_root_ausentes_valen_lo_de_openssh_por_defecto():
+    ids = ids_sshd({"maxauthtries": "3"})
+    pw, root = ids["H3-SSH-CONF-PASSWORDAUTHENTICATION"], ids["H3-SSH-CONF-PERMITROOTLOGIN"]
+    assert pw.severidad == Severidad.MEDIA and "ausente" in pw.evidencia and "yes" in pw.evidencia
+    assert root.severidad == Severidad.MEDIA and "prohibit-password" in root.evidencia
+    assert "H3-SSH-CONF-PERMITROOTLOGIN" not in ids_sshd({"maxauthtries": "3"}, windows=True)   # en Windows no hay root
+    assert "H3-SSH-CONF-PASSWORDAUTHENTICATION" in ids_sshd({"maxauthtries": "3"}, windows=True)
+
+
+def test_login_grace_time_compuesto():
+    assert h3._segundos("1m30s") == 90 and h3._segundos("2m") == 120 and h3._segundos("45") == 45
+    assert h3._segundos("x1") is None
+    assert ids_sshd({"logingracetime": "2m30s"})["H3-SSH-CONF-LOGINGRACETIME"].severidad == Severidad.BAJA
+
+
+def pasivo(tmp_path, texto, ficheros=None, monkeypatch=None):
+    cfg = tmp_path / "sshd_config"
+    cfg.write_text(texto, encoding="utf-8")
+    for nombre, contenido in (ficheros or {}).items():
+        ruta = tmp_path / nombre
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(contenido, encoding="utf-8")
+    return {h.id: h for h in H3Ssh()._pasivo({"ssh": {"sshd_config": str(cfg)}})}
+
+
+def test_la_primera_aparicion_es_la_que_vale(tmp_path):
+    """Como en sshd: antes valía la última y «PermitRootLogin yes» seguido de «no» no se señalaba."""
+    hs = pasivo(tmp_path, "PermitRootLogin yes\nPermitRootLogin no\n")
+    assert hs["H3-SSH-CONF-PERMITROOTLOGIN"].severidad == Severidad.ALTA
+
+
+def test_include_en_orden_y_la_primera_gana(tmp_path):
+    """Include al principio (Debian, Ubuntu, Fedora): 00-a.conf gana a 99-b.conf y al resto del fichero."""
+    hs = pasivo(tmp_path, "Include sshd_config.d/*.conf\nPermitRootLogin no\nPasswordAuthentication no\n", {
+        "sshd_config.d/00-a.conf": "PermitRootLogin yes\n",
+        "sshd_config.d/50-cloud-init.conf": "PasswordAuthentication yes\n",
+        "sshd_config.d/99-b.conf": "PermitRootLogin no\n"})
+    assert hs["H3-SSH-CONF-PERMITROOTLOGIN"].severidad == Severidad.ALTA
+    assert hs["H3-SSH-CONF-PASSWORDAUTHENTICATION"].evidencia == "passwordauthentication=yes"
+
+
+def test_sin_include_no_se_lee_la_carpeta_d(tmp_path):
+    """sshd no lee sshd_config.d si nadie lo incluye: sus directivas no rigen."""
+    hs = pasivo(tmp_path, "PermitRootLogin no\n", {"sshd_config.d/00-a.conf": "PermitRootLogin yes\n"})
+    assert "H3-SSH-CONF-PERMITROOTLOGIN" not in hs
+
+
+def test_bloque_match_no_tapa_lo_global_y_se_evalua_aparte(tmp_path):
+    hs = pasivo(tmp_path, "PermitRootLogin yes\nPasswordAuthentication no\nMatch Address 10.0.0.0/8\n"
+                          "    PermitRootLogin no\n")
+    assert hs["H3-SSH-CONF-PERMITROOTLOGIN"].severidad == Severidad.ALTA         # antes: «no» del bloque lo tapaba
+    hs = pasivo(tmp_path, "PermitRootLogin no\nPasswordAuthentication no\nMatch User invitado Address 10.0.0.0/8\n"
+                          "    PasswordAuthentication yes\n    PermitRootLogin yes\n")
+    assert "H3-SSH-CONF-PERMITROOTLOGIN" not in hs and "H3-SSH-CONF-PASSWORDAUTHENTICATION" not in hs
+    assert hs["H3-SSH-CONF-PERMITROOTLOGIN-MATCH"].severidad == Severidad.ALTA
+    assert hs["H3-SSH-CONF-PASSWORDAUTHENTICATION-MATCH"].severidad == Severidad.MEDIA
+    texto = repr(list(hs.values()))
+    assert "invitado" not in texto and "10.0.0.0" not in texto      # los criterios del bloque no van al informe
+
+
+def test_sintaxis_con_igual_y_comillas(tmp_path):
+    hs = pasivo(tmp_path, 'PermitRootLogin=yes\nPasswordAuthentication "yes"\nX11Forwarding = yes\n')
+    assert hs["H3-SSH-CONF-PERMITROOTLOGIN"].severidad == Severidad.ALTA
+    assert hs["H3-SSH-CONF-PASSWORDAUTHENTICATION"].evidencia == "passwordauthentication=yes"
+    assert "H3-SSH-CONF-X11FORWARDING" in hs
+
+
+def test_sshd_config_ilegible_no_afirma_ausencias(tmp_path, monkeypatch):
+    """Sin permiso de lectura (en RHEL/Fedora es 0600 de root) antes salían «maxauthtries ausente», etc."""
+    def sin_permiso(*a, **k):
+        raise PermissionError("denegado")
+    monkeypatch.setattr(h3, "open", sin_permiso, raising=False)
+    hs = pasivo(tmp_path, "PermitRootLogin no\n")
+    assert list(hs) == ["H3-SSH-CONFIG-ILEGIBLE"] and hs["H3-SSH-CONFIG-ILEGIBLE"].estado == "sin_concluir"
+
+
+def test_include_ilegible_no_da_conformidad(tmp_path, monkeypatch):
+    texto = ("Include extra.conf\nPermitRootLogin no\nPasswordAuthentication no\nMaxAuthTries 3\nLoginGraceTime 30\n"
+             "AllowUsers admin\n")
+    assert "H3-SSH-CONF-OK" in pasivo(tmp_path, texto, {"extra.conf": "\n"})
+    abrir = open
+
+    def falla_el_incluido(ruta, *a, **k):
+        if str(ruta).endswith("extra.conf"):
+            raise PermissionError("denegado")
+        return abrir(ruta, *a, **k)
+    monkeypatch.setattr(h3, "open", falla_el_incluido, raising=False)
+    hs = pasivo(tmp_path, texto, {"extra.conf": "PermitRootLogin yes\n"})
+    assert "H3-SSH-CONF-OK" not in hs and hs["H3-SSH-INCLUDE-ILEGIBLE"].estado == "sin_concluir"
+
+
+def test_include_en_ciclo_no_se_cuelga(tmp_path):
+    hs = pasivo(tmp_path, "Include sshd_config\nPermitRootLogin yes\n")
+    assert hs["H3-SSH-CONF-PERMITROOTLOGIN"].severidad == Severidad.ALTA and "H3-SSH-INCLUDE-ILEGIBLE" in hs
+
+
+def test_ssh_audit_con_formato_desconocido_no_es_todo_bien(monkeypatch):
+    """ssh-audit 2.x (listas de nombres) o un JSON cambiado: antes no salía nada, como un servidor impecable."""
+    hallazgos = _activo(monkeypatch, Resultado(0, '{"enc": ["aes128-ctr"], "kex": ["curve25519-sha256"]}', "", False, None))
+    f = next(h for h in hallazgos if h.id == "H3-SSH-FORMATO")
+    assert f.estado == "sin_concluir"
+    ok = _activo(monkeypatch, Resultado(0, '{"enc": [{"algorithm": "aes256-gcm@openssh.com", "notes": {}}]}', "", False, None))
+    assert "H3-SSH-FORMATO" not in [h.id for h in ok]
+
+
+def test_puerto_ssh_invalido_no_ejecuta_ssh_audit(monkeypatch):
+    monkeypatch.setattr(H3Ssh, "_activo", lambda *a: (_ for _ in ()).throw(AssertionError("ssh-audit lanzado")))
+    m = H3Ssh()
+    m.activos_ok = True
+    hallazgos = m.ejecutar({"host": "127.0.0.1", "authorization": {}, "ssh": {"port": "22 -x", "sshd_config": "no/existe"}})
+    e = next(h for h in hallazgos if h.id == "H3-SSH-ERROR")
+    assert e.estado == "sin_concluir" and "ssh.port" in e.evidencia
+
+
+def test_host_del_destino_declarado_como_los_demas_modulos(monkeypatch):
+    """exposure.host (sin endpoint ni host) es el destino de H3-PUERTOS y H3-HOST; H3-SSH auditaba 127.0.0.1."""
+    vistos = []
+    monkeypatch.setattr(H3Ssh, "_activo", lambda self, o, host, puerto: vistos.append(host) or [])
+    m = H3Ssh()
+    m.activos_ok = True
+    m.ejecutar({"exposure": {"host": "192.0.2.7"}, "authorization": {"confirm_non_local": True}})
+    assert vistos == ["192.0.2.7"]
+
+
+def test_host_que_empieza_por_guion_no_ejecuta_ssh_audit(monkeypatch):
+    monkeypatch.setattr(H3Ssh, "_activo", lambda *a: (_ for _ in ()).throw(AssertionError("ssh-audit lanzado")))
+    m = H3Ssh()
+    m.activos_ok = True
+    hallazgos = m.ejecutar({"host": "-oProxyCommand=x", "authorization": {"confirm_non_local": True},
+                            "ssh": {"port": 22, "sshd_config": "no/existe"}})
+    e = next(h for h in hallazgos if h.id == "H3-SSH-ERROR")
+    assert e.estado == "sin_concluir" and "«-»" in e.evidencia

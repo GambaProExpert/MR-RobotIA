@@ -122,6 +122,20 @@ def _toml_minimo(ruta):
     return datos
 
 
+def _lineas_acotadas(f):
+    """Líneas de `f` de hasta `_MAX_LINEA` caracteres. Una más larga se descarta sin cargarla entera en memoria: `for
+    linea in f` la leería completa antes de poder medirla."""
+    while True:
+        linea = f.readline(_MAX_LINEA + 1)
+        if not linea:
+            return
+        if len(linea) <= _MAX_LINEA:
+            yield linea
+            continue
+        while linea and not linea.endswith("\n"):      # se salta el resto de la línea anómala
+            linea = f.readline(_MAX_LINEA + 1)
+
+
 def _hay_rotacion(ruta):
     """¿Hay ficheros hermanos que sugieran rotación del log (auditoria.jsonl.1, .gz, con fecha)?"""
     try:
@@ -256,9 +270,7 @@ class M3Configuracion(Modulo):
         campos = set()
         try:
             with open(ruta, "r", encoding="utf-8", errors="replace") as f:
-                for linea in f:
-                    if len(linea) > _MAX_LINEA:
-                        continue
+                for linea in _lineas_acotadas(f):
                     linea = linea.strip()
                     if not linea:
                         continue
@@ -323,6 +335,7 @@ class M3Configuracion(Modulo):
 
         cfg = _leer_toml(config_toml)
         servidor = cfg.get("server", {}) if isinstance(cfg, dict) else {}
+        servidor = servidor if isinstance(servidor, dict) else {}      # `server = "x"` no es una tabla
         h = []
         address = servidor.get("address")
         if address is None:

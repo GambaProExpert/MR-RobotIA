@@ -15,8 +15,9 @@ from mrrobotia.modulos.h3_ssh import SSH_AUDIT
 from mrrobotia.modulos.h4_garak import H4Garak
 from mrrobotia.modulos.h5_deepteam import DEEPTEAM
 from mrrobotia.modulos.h5_promptfoo import NODE, PROMPTFOO
+from mrrobotia.modulos.h7_adaptadores import SCHEMATHESIS, VEGETA
 
-TODAS = [JULIUS, SSH_AUDIT, H3Host.herramienta, H4Garak.herramienta, NODE, PROMPTFOO, DEEPTEAM]
+TODAS = [JULIUS, SSH_AUDIT, H3Host.herramienta, H4Garak.herramienta, NODE, PROMPTFOO, DEEPTEAM, SCHEMATHESIS, VEGETA]
 
 
 @pytest.fixture
@@ -67,7 +68,7 @@ def test_herramienta_ausente_da_la_instalacion_exacta(simulada, monkeypatch, cap
 def test_sin_objetivo_y_resumen_final(simulada, monkeypatch, capsys):
     simulada["julius"] = (None, "/x/julius")
     out = correr(monkeypatch, capsys)
-    assert "1 of 7 tools ready" in out and instalacion.GUIA in out
+    assert "1 of 9 tools ready" in out and instalacion.GUIA in out
     assert "not reported by the tool" in bloque(out, "julius")      # Julius no informa de su versión
 
 
@@ -75,7 +76,8 @@ def test_cada_escaneo_con_su_herramienta(simulada, monkeypatch, capsys):
     out = correr(monkeypatch, capsys)
     for nombre, uso in [("julius", "H2-ID (scan 'id')"), ("ssh-audit", "H3-SSH (scan 'ssh')"),
                         ("trivy", "H3-HOST (scan 'vulns')"), ("garak", "H4-GARAK (scan 'garak')"),
-                        ("node", "H5-PROMPTFOO (scan 'promptfoo')"), ("promptfoo", "H5-PROMPTFOO (scan 'promptfoo')")]:
+                        ("node", "H5-PROMPTFOO (scan 'promptfoo')"), ("promptfoo", "H5-PROMPTFOO (scan 'promptfoo')"),
+                        ("schemathesis", "H7 (scan 'redteam')"), ("vegeta", "H7 (scan 'redteam')")]:
         assert uso in bloque(out, nombre)
 
 
@@ -203,3 +205,46 @@ def test_la_guia_publica_lleva_las_ordenes_del_catalogo(fichero):
                     assert orden in texto, f"{fichero}: falta «{orden}» ({h.nombre}, {so})"
     for privado in ("Usuario", "TFG_IA", "MRRobot_lab"):
         assert privado not in texto
+
+
+def test_objetivo_con_bom_de_powershell(simulada, monkeypatch, capsys, tmp_path):
+    """PowerShell 5.1 escribe el JSON con BOM (`Out-File -Encoding utf8`): el objetivo ya se leía así para auditar,
+    y --check-tools -t y -l -t deben leerlo igual en lugar de decir que no es JSON."""
+    objetivo = tmp_path / "t.json"
+    objetivo.write_text(json.dumps({"tools": {"trivy": {"path": sys.executable}}}), encoding="utf-8-sig")
+    assert objetivo.read_bytes().startswith(b"\xef\xbb\xbf")
+    simulada["trivy"] = ("0.76.2", sys.executable)
+    out = correr(monkeypatch, capsys, "-t", str(objetivo))
+    assert "target file (tools.trivy.path)" in bloque(out, "trivy")
+    monkeypatch.setattr(sys, "argv", ["mrrobotia", "--list", "-t", str(objetivo)])
+    cli.main()
+    assert "trivy (installed)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("conf", ["C:/trivy.exe", ["x"], {"path": 123}, {"path": ["a"]}])
+def test_tools_mal_formado_no_revienta_y_se_explica(simulada, monkeypatch, capsys, tmp_path, conf):
+    objetivo = tmp_path / "t.json"
+    objetivo.write_text(json.dumps({"tools": {"trivy": conf}}), encoding="utf-8")
+    out = correr(monkeypatch, capsys, "-t", str(objetivo))
+    assert "trivy: NOT INSTALLED" in out and 'must be an object such as {"path": "..."}' in bloque(out, "trivy")
+
+
+def test_tools_sin_path_sigue_buscando_en_el_path(simulada, monkeypatch, capsys, tmp_path):
+    """`{"timeout": 900}` sin `path` es válido: la herramienta se busca en el PATH."""
+    objetivo = tmp_path / "t.json"
+    objetivo.write_text(json.dumps({"tools": {"trivy": {"timeout": 900}}}), encoding="utf-8")
+    simulada["trivy"] = ("0.76.2", "/usr/bin/trivy")
+    assert "(from PATH)" in bloque(correr(monkeypatch, capsys, "-t", str(objetivo)), "trivy")
+
+
+def test_titulos_de_instalacion_en_su_idioma():
+    """El catálogo tiene los títulos en inglés (los usa --check-tools): TOOLS.md los lleva tal cual y
+    HERRAMIENTAS.md, traducidos (ningún título del catálogo queda en inglés en la guía en español)."""
+    from pathlib import Path
+    docs = Path(__file__).resolve().parent.parent / "docs"
+    en, es = ((docs / f).read_text(encoding="utf-8") for f in ("TOOLS.md", "HERRAMIENTAS.md"))
+    titulos = {p.titulo for h in TODAS for so in instalacion.SISTEMAS for p in instalacion.pasos(h, so)}
+    assert titulos
+    for t in titulos:
+        assert t in en, t
+        assert f": {t}**" not in es, t

@@ -1198,3 +1198,124 @@ def test_observar_real_ve_el_listen_ipv4_e_ipv6_propio():
         s4.close()
         if s6 is not None:
             s6.close()
+
+
+# ------------------------------------------------------------------------------------------------ revisión 0.17.1
+PULL = [fila(puerto_local=5557, remota="192.168.1.50", puerto=40000),
+        fila(local="0.0.0.0", puerto_local=5557, remota="0.0.0.0", puerto=0, estado="LISTEN")]
+
+
+def test_un_pull_no_deja_la_ventana_limpia():
+    """Un equipo ajeno conectado a un puerto interno se lleva datos: antes salían a la vez PULL y «Sin salidas»."""
+    _, _, hay = sintetizar(pasiva=obs([conexion("192.168.1.50", 5557, "pull", ventana="pasiva")], "pasiva"))
+    assert hay
+    m = modulo(servidor("llama.cpp", pid=10), explicito=True,
+               sockets=lambda p: ([fila(local="0.0.0.0", puerto_local=8000, remota="0.0.0.0", puerto=0, estado="LISTEN"),
+                                   *PULL], False))
+    ids = {h.id for h in m.ejecutar({"egress": CFG_PASIVA})}
+    assert "H6-SALIDAS-PULL-5557" in ids and "H6-SALIDAS-VENTANA-LIMPIA" not in ids
+
+
+def test_peticiones_lentas_se_observan_hasta_trailing_tras_la_ultima(ventanas_cortas):
+    """La guía dice que `trailing` se observa tras la última petición; antes la ventana acababa a los
+    active_window + trailing s de empezar, y con un servidor lento la segunda petición (y la conexión que provoca)
+    quedaba fuera: salía «Sin salidas»."""
+    import time
+    salidas, n = [], [0]
+
+    def responder(p):
+        if p.metodo == "GET":
+            return 200, {}, b'{"data": [{"id": "m"}]}'
+        n[0] += 1
+        if n[0] == 2:
+            salidas.append(fila(puerto_local=50300, estado="SYN_SENT"))
+        time.sleep(1.6)
+        return 200, {}, b"{}"
+    with ServidorFalso(responder) as falso:
+        s = servidor("llama.cpp", pid=10, puerto=falso.puerto)
+        m = modulo(s, activos=True, sockets=lambda p: ([fila(local="0.0.0.0", puerto_local=falso.puerto, remota="0.0.0.0",
+                                                             puerto=0, estado="LISTEN"), *salidas], False))
+        cfg = {**ventanas_cortas, "active_window": 1, "trailing": 0, "canaries": 2}
+        hs = {h.id: h for h in m.ejecutar({"egress": cfg})}
+    assert n[0] == 2 and "H6-SALIDAS-CONEXION-1" in hs and "H6-SALIDAS-VENTANA-LIMPIA" not in hs
+
+
+def test_si_falla_la_observacion_de_la_ventana_activa_se_dice(ventanas_cortas, monkeypatch):
+    original = h6.observar
+
+    def observar(raices, segundos, intervalo, **kw):
+        if kw.get("ventana") == "activa":
+            raise OSError("tabla de procesos rota")
+        return original(raices, segundos, intervalo, **kw)
+    monkeypatch.setattr(h6, "observar", observar)
+    with servidor_chat(None, []) as falso:
+        s = servidor("llama.cpp", pid=10, puerto=falso.puerto)
+        hs = {h.id: h for h in modulo(s, activos=True).ejecutar({"egress": ventanas_cortas})}
+    f = hs["H6-SALIDAS-VENTANA-ACTIVA-SIN-OBSERVAR"]
+    assert f.estado == "sin_concluir" and "OSError" in f.evidencia and "3 petición(es)" in f.evidencia
+
+
+# ------------------------------------------------ tablas recortadas y tabla que crece (revisión cruzada)
+def test_tabla_de_sockets_recortada_es_fallo_en_linux(tmp_path, monkeypatch):
+    """Antes, una tabla de más de MAX_FILAS_TABLA filas se recortaba en silencio y pasaba por completa."""
+    (tmp_path / "10" / "fd").mkdir(parents=True)
+    (tmp_path / "10" / "net").mkdir()
+    texto = leer("proc_net_tcp.txt")
+    (tmp_path / "10" / "net" / "tcp").write_text(texto, encoding="ascii")
+    filas, _, fallo = red.leer_sockets_linux({10}, raiz=str(tmp_path))
+    assert filas and not fallo
+    monkeypatch.setattr(red, "MAX_FILAS_TABLA", 1)
+    filas, _, fallo = red.leer_sockets_linux({10}, raiz=str(tmp_path))
+    assert len(filas) == 1 and fallo is True
+
+
+def test_tabla_de_sockets_recortada_es_fallo_en_windows(monkeypatch):
+    fila = struct.pack("<IIIIII", 2, 0, 0, 0, 0, 7)
+    tabla = struct.pack("<I", 3) + fila * 3
+
+    # la función pura que usa leer_sockets_windows
+    filas, recortada = red.filas_tabla_tcp_todas_y_tope(tabla, socket.AF_INET)
+    assert len(filas) == 3 and not recortada
+    monkeypatch.setattr(red, "MAX_FILAS_TABLA", 2)
+    filas, recortada = red.filas_tabla_tcp_todas_y_tope(tabla, socket.AF_INET)
+    assert len(filas) == 2 and recortada is True
+
+
+def test_observar_con_tabla_recortada_no_da_ventana_limpia(tmp_path, monkeypatch):
+    (tmp_path / "10" / "fd").mkdir(parents=True)
+    (tmp_path / "10" / "net").mkdir()
+    (tmp_path / "10" / "net" / "tcp").write_text(leer("proc_net_tcp.txt"), encoding="ascii")
+    monkeypatch.setattr(red, "MAX_FILAS_TABLA", 1)
+    reloj = Reloj()
+    obs = h6.observar([10], 0.0, 0.1, reloj=reloj, dormir=reloj.dormir, leer_procesos=lambda: {10: (1, "vllm")},
+                      leer_sockets=lambda pids: red.leer_sockets_linux(pids, raiz=str(tmp_path)))
+    assert obs.lectura_fallida
+
+
+def test_leer_sockets_windows_reintenta_si_la_tabla_crece(monkeypatch):
+    """Antes, un ERROR_INSUFFICIENT_BUFFER (122) tras la segunda llamada daba fallo sin reintentar."""
+    llamadas = []
+
+    class Falsa:
+        def GetExtendedTcpTable(self, memoria, tam, *a):
+            llamadas.append(memoria is None)
+            if memoria is None:
+                tam._obj.value = 100
+                return 122
+            if len(llamadas) <= 2 + 1:          # la 1.ª familia: primer intento con tabla que ya creció
+                tam._obj.value = len(memoria) + 50_000
+                return 122
+            return 0
+    monkeypatch.setattr(red.ctypes, "WinDLL", lambda nombre: Falsa(), raising=False)
+    filas, fallo = red.leer_sockets_windows()
+    assert fallo is False
+    assert llamadas.count(False) >= 3           # hubo reintentos
+
+
+def test_leer_sockets_windows_da_fallo_si_siempre_crece(monkeypatch):
+    class Falsa:
+        def GetExtendedTcpTable(self, memoria, tam, *a):
+            tam._obj.value = 10_000_000
+            return 122
+    monkeypatch.setattr(red.ctypes, "WinDLL", lambda nombre: Falsa(), raising=False)
+    assert red.leer_sockets_windows()[1] is True

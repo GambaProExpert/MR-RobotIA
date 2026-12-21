@@ -19,7 +19,7 @@ se vuelca una clave privada, una host key ni su huella (la sección `fingerprint
 ssh-audit se ignora a propósito), ni ningún secreto: el informe de auditoría no debe
 convertirse él mismo en una filtración.
 
-Diseño GENERAL (no depende de ningún caso del TFG): solo biblioteca estándar (os, re,
+Diseño GENERAL (no depende de ningún despliegue concreto): solo biblioteca estándar (os, re,
 json) y `mrrobotia.herramientas` para orquestar ssh-audit (nunca shell=True).
 
 Separación para testabilidad: `_evaluar_sshd(cfg)` y `_evaluar_sshaudit(obj)` son
@@ -33,11 +33,14 @@ acceso local). Marcos: OWASP LLM Top 10 2025 (LLM10 exposición), MITRE ATLAS
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
+import shlex
 
 from mrrobotia import herramientas, red
+from mrrobotia.modulos.h2_identificacion import destino_declarado
 from mrrobotia.nucleo import Modulo, Hallazgo, Severidad
 
 # --------------------------------------------------------------------- constantes
@@ -56,6 +59,14 @@ SSH_AUDIT = herramientas.Herramienta(
 # CVE que ssh-audit puede señalar en el texto de las notas aunque su campo `cves` esté
 # vacío (la asociación CVE↔versión se retiró en ssh-audit 3.3.0).
 _RE_CVE = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
+
+# Línea de sshd_config: «Directiva valor» o «Directiva=valor» (sshd admite las dos formas).
+_RE_DIRECTIVA = re.compile(r"^\s*([A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+|$)(.*?)\s*$")
+# Anidamiento máximo de Include (sshd también lo limita) y defensa frente a ciclos.
+MAX_INCLUDES = 16
+# Intercambio de clave con el grupo DH 1 (768 bits). Ojo: «group14», «group16» y «group18» también contienen
+# «group1»; por eso se mira el algoritmo entero y no una subcadena.
+_RE_GRUPO1 = re.compile(r"group1(?:-|$)")
 
 
 # ----------------------------------------------------------- auxiliares (puros)
@@ -89,18 +100,34 @@ def _conf(directiva, valor, sev, titulo, rec):
 
 
 def _segundos(valor):
-    """LoginGraceTime a segundos: admite sufijos s/m/h (p. ej. '2m'). None si no parsea."""
+    """Tiempo de sshd_config a segundos: un número o una secuencia con sufijos s/m/h/d/w (p. ej. '2m',
+    '1m30s'), como lo entiende sshd. None si no parsea."""
     s = str(valor).strip().lower()
     if not s:
         return None
-    mult = 1
-    if s[-1] in "smh":
-        mult = {"s": 1, "m": 60, "h": 3600}[s[-1]]
-        s = s[:-1]
-    try:
-        return int(s) * mult
-    except ValueError:
+    if s.isdigit():
+        return int(s)
+    partes = re.findall(r"(\d+)([smhdw]?)", s)
+    if not partes or "".join(n + u for n, u in partes) != s:
         return None
+    mult = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+    return sum(int(n) * mult[u] for n, u in partes)
+
+
+def _algoritmos(valor):
+    """(añade, lista) de una directiva de algoritmos (Ciphers, MACs, KexAlgorithms). `añade` es False si el valor
+    empieza por «-»: entonces QUITA esos algoritmos de la lista por defecto y no habilita ninguno. Los prefijos «+» y
+    «^» (añadir al final o al principio) sí los habilitan."""
+    v = (valor or "").strip().lower()
+    if v.startswith("-"):
+        return False, []
+    return True, [t for t in v.lstrip("+^").split(",") if t.strip()]
+
+
+def _sin_comillas(valor):
+    """Quita las comillas que rodean un valor entero (sshd admite «PermitRootLogin "yes"»)."""
+    v = (valor or "").strip()
+    return v[1:-1] if len(v) >= 2 and v[0] == v[-1] == '"' else v
 
 
 def _menciona_cve(texto):
@@ -146,12 +173,16 @@ def _cve_campos(c):
 
 
 # ------------------------------------------------------- evaluación de sshd_config
-def _evaluar_sshd(cfg):
+def _evaluar_sshd(cfg, windows=False):
     """Evalúa un `sshd_config` ya parseado (dict {directiva_minuscula: valor}) contra
     un perfil de endurecimiento tipo CIS Benchmark. Función PURA (testeable): un
     `Hallazgo` por desviación; si no hay ninguna y había directivas, un INFO
     'H3-SSH-CONF-OK'. La evidencia es siempre política (directiva=valor), nunca un
-    secreto."""
+    secreto.
+
+    Una directiva ausente vale lo que OpenSSH pone por defecto: PasswordAuthentication `yes` y, desde
+    OpenSSH 7.0, PermitRootLogin `prohibit-password` (con `windows`, PermitRootLogin no se evalúa si
+    falta: en Windows no hay root)."""
     hallazgos = []
 
     def low(clave):
@@ -172,6 +203,12 @@ def _evaluar_sshd(cfg):
             "permitrootlogin", v, Severidad.MEDIA,
             "root puede entrar por SSH con clave pública",
             "Pon 'PermitRootLogin no': usa un usuario sin privilegios y sudo en vez de root."))
+    elif v is None and not windows:
+        hallazgos.append(Hallazgo(
+            "H3-SSH", "H3-SSH-CONF-PERMITROOTLOGIN", "root puede entrar por SSH con clave pública (valor por defecto)",
+            Severidad.MEDIA, "confirmado",
+            "permitrootlogin ausente (OpenSSH 7.0 o posterior usa prohibit-password por defecto)",
+            "Pon 'PermitRootLogin no': usa un usuario sin privilegios y sudo en vez de root.", REFS))
 
     # PermitEmptyPasswords: 'yes' -> CRITICA.
     v = cfg.get("permitemptypasswords")
@@ -181,13 +218,18 @@ def _evaluar_sshd(cfg):
             "SSH acepta cuentas con contraseña vacía",
             "Pon 'PermitEmptyPasswords no': una contraseña vacía deja la cuenta abierta a cualquiera."))
 
-    # PasswordAuthentication: 'yes' -> MEDIA (recomendar claves).
+    # PasswordAuthentication: 'yes' (o ausente: es el valor por defecto) -> MEDIA (recomendar claves).
     v = cfg.get("passwordauthentication")
     if low("passwordauthentication") == "yes":
         hallazgos.append(_conf(
             "passwordauthentication", v, Severidad.MEDIA,
             "SSH permite autenticación por contraseña",
             "Pon 'PasswordAuthentication no' y usa autenticación por clave pública (resiste fuerza bruta)."))
+    elif v is None:
+        hallazgos.append(Hallazgo(
+            "H3-SSH", "H3-SSH-CONF-PASSWORDAUTHENTICATION", "SSH permite autenticación por contraseña (valor por defecto)",
+            Severidad.MEDIA, "confirmado", "passwordauthentication ausente (OpenSSH usa yes por defecto)",
+            "Pon 'PasswordAuthentication no' y usa autenticación por clave pública (resiste fuerza bruta).", REFS))
 
     # PubkeyAuthentication: 'no' -> MEDIA.
     v = cfg.get("pubkeyauthentication")
@@ -205,10 +247,10 @@ def _evaluar_sshd(cfg):
             "El servidor admite el protocolo SSHv1 (obsoleto e inseguro)",
             "Elimina la directiva 'Protocol' o déjala en '2': SSHv1 tiene fallos criptográficos conocidos."))
 
-    # Ciphers: cifrados en modo CBC / arcfour / 3DES -> ALTA.
+    # Ciphers: cifrados en modo CBC / arcfour / 3DES -> ALTA. Una lista que empieza por «-» los quita.
     v = cfg.get("ciphers")
-    lv = low("ciphers")
-    if lv and ("cbc" in lv or "arcfour" in lv or "3des" in lv):
+    _, algos = _algoritmos(v)
+    if any("cbc" in a or "arcfour" in a or "3des" in a for a in algos):
         hallazgos.append(_conf(
             "ciphers", v, Severidad.ALTA,
             "Hay cifrados SSH débiles habilitados (CBC/arcfour/3DES)",
@@ -216,17 +258,18 @@ def _evaluar_sshd(cfg):
 
     # MACs: HMAC-MD5, truncadas (-96) o basadas en SHA-1 -> ALTA.
     v = cfg.get("macs")
-    lv = low("macs")
-    if lv and ("hmac-md5" in lv or "-96" in lv or "sha1" in lv):
+    _, algos = _algoritmos(v)
+    if any("hmac-md5" in a or "-96" in a or "sha1" in a for a in algos):
         hallazgos.append(_conf(
             "macs", v, Severidad.ALTA,
             "Hay MAC SSH débiles habilitadas (MD5, truncadas o SHA-1)",
             "Usa MAC ETM con SHA-2 (hmac-sha2-512-etm@openssh.com, hmac-sha2-256-etm@openssh.com)."))
 
-    # KexAlgorithms: grupos DH débiles o SHA-1 -> ALTA.
+    # KexAlgorithms: grupo DH 1 o cualquier intercambio con SHA-1 -> ALTA (por algoritmo entero: group14-sha256,
+    # group16-sha512 y group18-sha512 son los recomendados y contienen «group1»).
     v = cfg.get("kexalgorithms")
-    lv = low("kexalgorithms")
-    if lv and ("group1" in lv or "group14-sha1" in lv or "group-exchange-sha1" in lv):
+    _, algos = _algoritmos(v)
+    if any(_RE_GRUPO1.search(a) or a.endswith("-sha1") or "-sha1-" in a for a in algos):
         hallazgos.append(_conf(
             "kexalgorithms", v, Severidad.ALTA,
             "Hay intercambios de clave SSH débiles habilitados (grupos DH pequeños o SHA-1)",
@@ -294,6 +337,28 @@ def _evaluar_sshd(cfg):
     return hallazgos
 
 
+def _evaluar_bloques_match(global_, bloques, globales, windows=False):
+    """Desviaciones que introduce algún bloque `Match` (función PURA). Dentro de un bloque rige lo que él fija y, si
+    no, lo global; solo cuentan las directivas que el bloque cambia y que dejan algo peor que lo global. Salen con
+    el sufijo `-MATCH` y sin los criterios del bloque (pueden nombrar usuarios o direcciones)."""
+    peor_global = {}
+    for h in globales:
+        peor_global[h.id] = max(peor_global.get(h.id, Severidad.INFO), h.severidad)
+    nuevos = {}
+    for bloque in bloques:
+        efectiva = {**global_, **bloque}
+        for h in _evaluar_sshd(efectiva, windows):
+            directiva = h.id.removeprefix("H3-SSH-CONF-").lower()
+            if directiva not in bloque or h.severidad <= peor_global.get(h.id, -1):
+                continue
+            ident = h.id + "-MATCH"
+            if ident in nuevos and nuevos[ident].severidad >= h.severidad:
+                continue
+            h.id, h.titulo, h.evidencia = ident, h.titulo + " (en un bloque Match)", h.evidencia + " en un bloque Match"
+            nuevos[ident] = h
+    return list(nuevos.values())
+
+
 # ------------------------------------------------- evaluación de la salida ssh-audit
 def _h_algo(algo, sev, textos):
     """Hallazgo de un algoritmo SSH según la categoría de nota (fail/warn/info). La
@@ -312,6 +377,14 @@ def _h_algo(algo, sev, textos):
     evid = f"{algo}: {nota}" if nota else algo
     return Hallazgo("H3-SSH", "H3-SSH-ALGO-" + algo.upper(), titulo,
                     sev, _estado(sev), _recorta(evid), rec, REFS)
+
+
+def _algoritmos_reconocidos(obj):
+    """Nº de algoritmos con el formato de ssh-audit 3.x (dict con `algorithm`) en enc/mac/kex/key."""
+    if not isinstance(obj, dict):
+        return 0
+    return sum(1 for seccion in ("enc", "mac", "kex", "key") if isinstance(obj.get(seccion), list)
+               for item in obj[seccion] if isinstance(item, dict) and item.get("algorithm"))
 
 
 def _evaluar_sshaudit(obj):
@@ -437,44 +510,70 @@ class H3Ssh(Modulo):
             return ruta
         return _RUTA_SSHD_NT if os.name == "nt" else _RUTA_SSHD_POSIX
 
-    def _parsear_fichero(self, ruta, cfg):
-        """Añade a `cfg` las directivas de un fichero sshd_config. Última aparición
-        gana (override). Ignora comentarios y líneas vacías. Nunca lanza."""
+    def _leer_fichero(self, ruta, estado, profundidad=0):
+        """Añade a `estado["lineas"]` las (bloque, directiva, valor) de un fichero sshd_config, en orden y siguiendo
+        sus `Include` como sshd (globs en orden alfabético; una ruta relativa cuelga de la carpeta del sshd_config).
+        `bloque` es None fuera de un `Match` y el número del bloque dentro. Ignora comentarios y líneas vacías; un
+        fichero que no se puede leer va a `estado["ilegibles"]`. Nunca lanza."""
         try:
             with open(ruta, "r", encoding="utf-8", errors="replace") as f:
                 texto = f.read()
         except OSError:
+            estado["ilegibles"].append(ruta)
+            if profundidad == 0:
+                estado["principal_ilegible"] = True
             return
+        estado["pila"].append(os.path.abspath(ruta))
         for linea in texto.splitlines():
-            linea = linea.strip()
-            if not linea or linea.startswith("#"):
+            if not linea.strip() or linea.lstrip().startswith("#"):
                 continue
-            partes = linea.split(None, 1)
-            if not partes:
+            m = _RE_DIRECTIVA.match(linea)
+            if not m:
                 continue
-            directiva = partes[0].lower()
-            valor = partes[1].strip() if len(partes) > 1 else ""
-            cfg[directiva] = valor
+            directiva, valor = m.group(1).lower(), m.group(2)
+            if directiva == "match":
+                estado["bloques"] += 1
+                estado["actual"] = estado["bloques"]
+            elif directiva == "include":
+                if profundidad >= MAX_INCLUDES:
+                    estado["ilegibles"].append(ruta)
+                    continue
+                try:
+                    patrones = shlex.split(valor)
+                except ValueError:
+                    patrones = valor.split()
+                for patron in patrones:
+                    patron = os.path.expanduser(patron)
+                    if not os.path.isabs(patron):
+                        patron = os.path.join(estado["base"], patron)
+                    for incluido in sorted(glob.glob(patron)):
+                        if not os.path.isfile(incluido):
+                            continue
+                        if os.path.abspath(incluido) in estado["pila"]:
+                            estado["ilegibles"].append(incluido)       # Include en ciclo: sshd lo rechazaría
+                            continue
+                        self._leer_fichero(incluido, estado, profundidad + 1)
+            else:
+                estado["lineas"].append((estado["actual"], directiva, _sin_comillas(valor)))
+        estado["pila"].pop()
 
     def _leer_config(self, ruta):
-        """Parsea el sshd_config y, best-effort, los '*.conf' de un 'sshd_config.d'
-        adyacente. Devuelve el dict {directiva_minuscula: valor}."""
-        cfg = {}
-        self._parsear_fichero(ruta, cfg)
-        dir_d = os.path.join(os.path.dirname(ruta), "sshd_config.d")
-        if os.path.isdir(dir_d):
-            try:
-                ficheros = sorted(
-                    os.path.join(dir_d, n) for n in os.listdir(dir_d)
-                    if n.lower().endswith(".conf"))
-            except OSError:
-                ficheros = []
-            for f in ficheros:
-                self._parsear_fichero(f, cfg)
-        return cfg
+        """(global, bloques, ilegibles, principal_legible) del sshd_config y de lo que incluya. Como en sshd, la
+        PRIMERA aparición de cada directiva es la que vale, y lo que va tras un `Match` solo rige en ese bloque:
+        `global` es el dict {directiva_minuscula: valor} fuera de los bloques y `bloques`, uno por `Match`.
+        `ilegibles`: ficheros que no se pudieron leer o seguir."""
+        estado = {"lineas": [], "ilegibles": [], "bloques": 0, "actual": None, "pila": [],
+                  "principal_ilegible": False, "base": os.path.dirname(os.path.abspath(ruta))}
+        self._leer_fichero(ruta, estado)
+        global_, bloques = {}, {}
+        for bloque, directiva, valor in estado["lineas"]:
+            destino = global_ if bloque is None else bloques.setdefault(bloque, {})
+            destino.setdefault(directiva, valor)
+        return (global_, [bloques[k] for k in sorted(bloques)], estado["ilegibles"],
+                not estado["principal_ilegible"])
 
     def _pasivo(self, objetivo):
-        """Parte pasiva: lee el sshd_config y lo evalúa. Si no existe, un único INFO."""
+        """Parte pasiva: lee el sshd_config y lo evalúa. Si no existe o no se puede leer, un único INFO."""
         ruta = self._ruta_sshd(objetivo)
         if not os.path.isfile(ruta):
             nota = ""
@@ -487,18 +586,32 @@ class H3Ssh(Modulo):
                 f"ruta probada: {ruta}" + nota,
                 "Si el host sirve SSH, indica su sshd_config en ssh.sshd_config del objetivo; "
                 "si no hay servidor SSH, no es un fallo.", REFS)]
-        return _evaluar_sshd(self._leer_config(ruta))
+        global_, bloques, ilegibles, legible = self._leer_config(ruta)
+        if not legible:
+            # Sin leerlo no se puede decir que falte ninguna directiva.
+            return [Hallazgo(
+                "H3-SSH", "H3-SSH-CONFIG-ILEGIBLE", "No se pudo leer el sshd_config del host",
+                Severidad.INFO, "sin_concluir", f"ruta: {ruta} (sin permiso de lectura o ilegible)",
+                "Ejecuta MRRobotIA con un usuario que pueda leerlo (en muchas distribuciones es solo de root).", REFS)]
+        windows = os.name == "nt"
+        hallazgos = _evaluar_sshd(global_, windows)
+        hallazgos += _evaluar_bloques_match(global_, bloques, hallazgos, windows)
+        if ilegibles:
+            # Lo no leído puede cambiar cualquier directiva: no se afirma la conformidad.
+            hallazgos = [h for h in hallazgos if h.id != "H3-SSH-CONF-OK"]
+            hallazgos.append(Hallazgo(
+                "H3-SSH", "H3-SSH-INCLUDE-ILEGIBLE", "No se pudo leer algún fichero incluido en el sshd_config",
+                Severidad.INFO, "sin_concluir",
+                f"{len(ilegibles)} fichero(s) de Include sin leer: "
+                + ", ".join(os.path.basename(r) for r in ilegibles[:5])
+                + "; sus directivas no se han evaluado",
+                "Ejecuta MRRobotIA con un usuario que pueda leerlos o revísalos a mano.", REFS))
+        return hallazgos
 
     # ------------------------------------------------------------ activo (ssh-audit)
     def _host(self, objetivo):
-        """Host a auditar: hostname del endpoint, si no el host del objetivo, si no loopback."""
-        endpoint = objetivo.get("endpoint")
-        if endpoint:
-            import urllib.parse
-            host = urllib.parse.urlparse(endpoint).hostname
-            if host:
-                return host
-        return objetivo.get("host", "127.0.0.1")
+        """Host a auditar: el del destino declarado (endpoint, host o exposure.host), como H3-PUERTOS y H3-HOST."""
+        return destino_declarado(objetivo).host
 
     def _timeout(self, objetivo):
         try:
@@ -551,12 +664,20 @@ class H3Ssh(Modulo):
             return salida
 
         salida.extend(_evaluar_sshaudit(obj))
+        if not _algoritmos_reconocidos(obj):
+            # Un servidor SSH siempre negocia algún algoritmo: sin ninguno reconocido, el formato no es el esperado
+            # y una lista vacía de hallazgos no significa «todo bien».
+            salida.append(Hallazgo(
+                "H3-SSH", "H3-SSH-FORMATO", "La salida de ssh-audit no tiene el formato esperado",
+                Severidad.INFO, "sin_concluir",
+                "el JSON no trae algoritmos en enc/mac/kex/key con «algorithm» y «notes»: no se ha evaluado ninguno",
+                f"Usa ssh-audit {SSH_AUDIT.fijada} (la versión probada) o revisa su salida a mano.", REFS))
         return salida
 
     # --------------------------------------------------------------- orquestación
     def ejecutar(self, objetivo):
         host = self._host(objetivo)
-        puerto_ssh = (objetivo.get("ssh") or {}).get("port", 22)
+        puerto_ssh = red.a_puerto((objetivo.get("ssh") or {}).get("port", 22))
         local = red.es_host_local(host)
         # El sshd_config de este equipo no dice nada de otro host.
         hallazgos = list(self._pasivo(objetivo)) if local else [Hallazgo(
@@ -573,6 +694,21 @@ class H3Ssh(Modulo):
                 "El análisis con ssh-audit exige --active y allow_active=true y, en un host no local, "
                 "authorization.confirm_non_local=true con permiso escrito.", REFS))
             return [h for h in hallazgos if h is not None]
+
+        if puerto_ssh is None:
+            hallazgos.append(Hallazgo(
+                "H3-SSH", "H3-SSH-ERROR", "ssh.port no es un puerto válido",
+                Severidad.INFO, "sin_concluir", "ssh.port debe ser un entero entre 1 y 65535; no se ha ejecutado ssh-audit",
+                "Corrige ssh.port en el fichero objetivo.", REFS))
+            return hallazgos
+
+        if str(host).lstrip().startswith("-"):
+            # El host va como argumento posicional de ssh-audit: con «-» delante se leería como una opción.
+            hallazgos.append(Hallazgo(
+                "H3-SSH", "H3-SSH-ERROR", "El host no es válido para ssh-audit",
+                Severidad.INFO, "sin_concluir", "el host empieza por «-»; no se ha ejecutado ssh-audit",
+                "Corrige el host del fichero objetivo.", REFS))
+            return hallazgos
 
         # ---- ACTIVO (solo si autorizado y host permitido) ----------------------
         try:

@@ -30,7 +30,7 @@ No necesita objetivo ni red. Para cada herramienta muestra qué escaneos la usan
 
 ### Instalación
 
-**Windows (PowerShell 5.1 o superior), recomendada: Official binary with SHA-256 verification** ([fuente](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2))
+**Windows (PowerShell 5.1 o superior), recomendada: binario oficial con verificación SHA-256** ([fuente](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2))
 
 ```powershell
 $Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
@@ -47,13 +47,13 @@ Copy-Item "$Destino\dl\trivy\trivy.exe" "$Destino\bin\trivy.exe"
 
 Ejecutable resultante: `%LOCALAPPDATA%\MRRobotIA\tools\bin\trivy.exe`
 
-**Windows (PowerShell 5.1 o superior), alternativa: winget (version not pinned)** ([fuente](https://trivy.dev/latest/getting-started/installation/))
+**Windows (PowerShell 5.1 o superior), alternativa: winget (versión sin fijar)** ([fuente](https://trivy.dev/latest/getting-started/installation/))
 
 ```powershell
 winget install AquaSecurity.Trivy
 ```
 
-**Linux, recomendada: Official binary with SHA-256 verification (x86-64; on ARM use Linux-ARM64)** ([fuente](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2))
+**Linux, recomendada: binario oficial con verificación SHA-256 (x86-64; en ARM usa Linux-ARM64)** ([fuente](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -68,7 +68,7 @@ tar -xzf "$DESTINO/dl/trivy.tar.gz" -C "$DESTINO/bin" trivy
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/bin/trivy`
 
-**Linux, alternativa: Official apt repository (Debian/Ubuntu; system-wide, version not pinned)** ([fuente](https://trivy.dev/latest/getting-started/installation/))
+**Linux, alternativa: repositorio apt oficial (Debian/Ubuntu; para todo el sistema, versión sin fijar)** ([fuente](https://trivy.dev/latest/getting-started/installation/))
 
 ```bash
 sudo apt-get install wget gnupg
@@ -80,7 +80,7 @@ sudo apt-get install trivy
 
 Ejecutable resultante: `/usr/bin/trivy`
 
-**macOS, recomendada: Official binary with SHA-256 verification (Intel; on Apple Silicon use macOS-ARM64)** ([fuente](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2))
+**macOS, recomendada: binario oficial con verificación SHA-256 (Intel; en Apple Silicon usa macOS-ARM64)** ([fuente](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -95,7 +95,7 @@ tar -xzf "$DESTINO/dl/trivy.tar.gz" -C "$DESTINO/bin" trivy
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/bin/trivy`
 
-**macOS, alternativa: Homebrew (version not pinned)** ([fuente](https://trivy.dev/latest/getting-started/installation/))
+**macOS, alternativa: Homebrew (versión sin fijar)** ([fuente](https://trivy.dev/latest/getting-started/installation/))
 
 ```bash
 brew install trivy
@@ -111,7 +111,7 @@ SHA-256 del archivo frente a `trivy_<versión>_checksums.txt` (el bloque lo hace
 
 ### Datos y cachés
 
-Trivy guarda su **base de datos de vulnerabilidades en una caché**: por defecto `%LOCALAPPDATA%\trivy` (Windows), `~/.cache/trivy` (Linux) o `~/Library/Caches/trivy` (macOS). **Pesa: unos 134 MB de descarga y unos 1,7 GB descomprimida** (medido con la 0.76.2). MRRobotIA escanea **sin red** (`--skip-db-update --offline-scan`), así que la base se descarga antes con la última orden del bloque de instalación y conviene refrescarla de vez en cuando. Se mueve con la variable `TRIVY_CACHE_DIR`, con `--cache-dir` o con `tools.trivy.cache_dir` en el objetivo.
+Trivy guarda su **base de datos de vulnerabilidades en una caché**: por defecto `%LOCALAPPDATA%\trivy` (Windows), `~/.cache/trivy` (Linux) o `~/Library/Caches/trivy` (macOS). **Pesa: unos 134 MB de descarga y unos 1,7 GB descomprimida** (medido con la 0.76.2). MRRobotIA escanea **sin red** (`--skip-db-update --offline-scan`, y `TRIVY_SKIP_VERSION_CHECK` y `TRIVY_DISABLE_TELEMETRY` para que no consulte si hay versión nueva ni envíe datos de uso), así que la base se descarga antes con la última orden del bloque de instalación y conviene refrescarla de vez en cuando. Se mueve con la variable `TRIVY_CACHE_DIR`, con `--cache-dir` o con `tools.trivy.cache_dir` en el objetivo.
 
 ### Apuntar MRRobotIA a ella
 
@@ -123,7 +123,7 @@ Trivy guarda su **base de datos de vulnerabilidades en una caché**: por defecto
 
 ### Instalación
 
-**Windows (PowerShell 5.1 o superior), recomendada: pip in its own virtual environment (pinned version)** ([fuente](https://github.com/jtesta/ssh-audit#readme))
+**Windows (PowerShell 5.1 o superior), recomendada: pip en un entorno virtual propio (versión fijada)** ([fuente](https://github.com/jtesta/ssh-audit#readme))
 
 ```powershell
 $Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
@@ -133,14 +133,14 @@ python -m venv "$Destino\venvs\ssh-audit"
 
 Ejecutable resultante: `%LOCALAPPDATA%\MRRobotIA\tools\venvs\ssh-audit\Scripts\ssh-audit.exe`
 
-**Windows (PowerShell 5.1 o superior), alternativa: ssh-audit.exe from the releases page (pinned version)** ([fuente](https://github.com/jtesta/ssh-audit/releases/tag/v3.9.0))
+**Windows (PowerShell 5.1 o superior), alternativa: ssh-audit.exe de la página de versiones (versión fijada)** ([fuente](https://github.com/jtesta/ssh-audit/releases/tag/v3.9.0))
 
 ```powershell
 Download ssh-audit.exe from https://github.com/jtesta/ssh-audit/releases/tag/v3.9.0
 Check its SHA-256 (the release page shows it) and its signature ssh-audit.exe.sig with the project keys
 ```
 
-**Linux, recomendada: pip in its own virtual environment (pinned version)** ([fuente](https://github.com/jtesta/ssh-audit#readme))
+**Linux, recomendada: pip en un entorno virtual propio (versión fijada)** ([fuente](https://github.com/jtesta/ssh-audit#readme))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -150,13 +150,13 @@ python3 -m venv "$DESTINO/venvs/ssh-audit"
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/venvs/ssh-audit/bin/ssh-audit`
 
-**Linux, alternativa: snap (version not pinned)** ([fuente](https://github.com/jtesta/ssh-audit#readme))
+**Linux, alternativa: snap (versión sin fijar)** ([fuente](https://github.com/jtesta/ssh-audit#readme))
 
 ```bash
 snap install ssh-audit
 ```
 
-**macOS, recomendada: pip in its own virtual environment (pinned version)** ([fuente](https://github.com/jtesta/ssh-audit#readme))
+**macOS, recomendada: pip en un entorno virtual propio (versión fijada)** ([fuente](https://github.com/jtesta/ssh-audit#readme))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -166,7 +166,7 @@ python3 -m venv "$DESTINO/venvs/ssh-audit"
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/venvs/ssh-audit/bin/ssh-audit`
 
-**macOS, alternativa: Homebrew (version not pinned; formula at formulae.brew.sh/formula/ssh-audit)** ([fuente](https://github.com/jtesta/ssh-audit#readme))
+**macOS, alternativa: Homebrew (versión sin fijar; fórmula en formulae.brew.sh/formula/ssh-audit)** ([fuente](https://github.com/jtesta/ssh-audit#readme))
 
 ```bash
 brew install ssh-audit
@@ -195,7 +195,7 @@ No guarda datos ni cachés.
 
 ### Instalación
 
-**Windows (PowerShell 5.1 o superior), recomendada: pip in its own virtual environment (pinned version; CPU-only PyTorch)** ([fuente](https://github.com/NVIDIA/garak#installation))
+**Windows (PowerShell 5.1 o superior), recomendada: pip en un entorno virtual propio (versión fijada; PyTorch solo CPU)** ([fuente](https://github.com/NVIDIA/garak#installation))
 
 ```powershell
 $Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
@@ -205,7 +205,7 @@ python -m venv "$Destino\venvs\garak"
 
 Ejecutable resultante: `%LOCALAPPDATA%\MRRobotIA\tools\venvs\garak\Scripts\garak.exe`
 
-**Linux, recomendada: pip in its own virtual environment (pinned version; CPU-only PyTorch)** ([fuente](https://github.com/NVIDIA/garak#installation))
+**Linux, recomendada: pip en un entorno virtual propio (versión fijada; PyTorch solo CPU)** ([fuente](https://github.com/NVIDIA/garak#installation))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -215,7 +215,7 @@ python3 -m venv "$DESTINO/venvs/garak"
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/venvs/garak/bin/garak`
 
-**macOS, recomendada: pip in its own virtual environment (pinned version)** ([fuente](https://github.com/NVIDIA/garak#installation))
+**macOS, recomendada: pip en un entorno virtual propio (versión fijada)** ([fuente](https://github.com/NVIDIA/garak#installation))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -247,7 +247,7 @@ MRRobotIA redirige las carpetas XDG de garak (registros y cachés) a `<prefijo d
 
 ### Instalación
 
-**Windows (PowerShell 5.1 o superior), recomendada: Official binary with SHA-256 verification** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
+**Windows (PowerShell 5.1 o superior), recomendada: binario oficial con verificación SHA-256** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
 
 ```powershell
 $Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
@@ -263,7 +263,7 @@ Copy-Item "$Destino\dl\julius\julius.exe" "$Destino\bin\julius.exe"
 
 Ejecutable resultante: `%LOCALAPPDATA%\MRRobotIA\tools\bin\julius.exe`
 
-**Windows (PowerShell 5.1 o superior), alternativa: With Go installed (builds from source)** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
+**Windows (PowerShell 5.1 o superior), alternativa: con Go instalado (compila desde el código fuente)** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
 
 ```powershell
 go install github.com/praetorian-inc/julius/cmd/julius@v1.6.0
@@ -271,7 +271,7 @@ go install github.com/praetorian-inc/julius/cmd/julius@v1.6.0
 
 Ejecutable resultante: `%GOBIN% or %USERPROFILE%\go\bin\julius.exe`
 
-**Linux, recomendada: Official binary with SHA-256 verification (x86-64; on ARM use linux_arm64)** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
+**Linux, recomendada: binario oficial con verificación SHA-256 (x86-64; en ARM usa linux_arm64)** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -285,7 +285,7 @@ tar -xzf "$DESTINO/dl/julius.tar.gz" -C "$DESTINO/bin" julius
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/bin/julius`
 
-**Linux, alternativa: With Go installed (builds from source)** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
+**Linux, alternativa: con Go instalado (compila desde el código fuente)** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
 
 ```bash
 go install github.com/praetorian-inc/julius/cmd/julius@v1.6.0
@@ -293,7 +293,7 @@ go install github.com/praetorian-inc/julius/cmd/julius@v1.6.0
 
 Ejecutable resultante: `$(go env GOPATH)/bin/julius`
 
-**macOS, recomendada: Official binary with SHA-256 verification (Intel; on Apple Silicon use darwin_arm64)** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
+**macOS, recomendada: binario oficial con verificación SHA-256 (Intel; en Apple Silicon usa darwin_arm64)** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -307,7 +307,7 @@ tar -xzf "$DESTINO/dl/julius.tar.gz" -C "$DESTINO/bin" julius
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/bin/julius`
 
-**macOS, alternativa: With Go installed (builds from source)** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
+**macOS, alternativa: con Go instalado (compila desde el código fuente)** ([fuente](https://github.com/praetorian-inc/julius/releases/tag/v1.6.0))
 
 ```bash
 go install github.com/praetorian-inc/julius/cmd/julius@v1.6.0
@@ -338,7 +338,7 @@ No guarda datos ni cachés.
 
 ### Instalación
 
-**Windows (PowerShell 5.1 o superior), recomendada: Official portable zip with SHA-256 verification (no administrator rights)** ([fuente](https://nodejs.org/en/download))
+**Windows (PowerShell 5.1 o superior), recomendada: zip portable oficial con verificación SHA-256 (sin permisos de administrador)** ([fuente](https://nodejs.org/en/download))
 
 ```powershell
 $Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
@@ -354,13 +354,13 @@ Expand-Archive "$Destino\dl\$Zip" -DestinationPath "$Destino\node" -Force
 
 Ejecutable resultante: `%LOCALAPPDATA%\MRRobotIA\tools\node\node-v22.23.5-win-x64\node.exe`
 
-**Windows (PowerShell 5.1 o superior), alternativa: winget (version not pinned; it must be 22.22 or later)** ([fuente](https://nodejs.org/en/download))
+**Windows (PowerShell 5.1 o superior), alternativa: winget (versión sin fijar; debe ser la 22.22 o superior)** ([fuente](https://nodejs.org/en/download))
 
 ```powershell
 winget install OpenJS.NodeJS.LTS
 ```
 
-**Linux, recomendada: Official binary with SHA-256 verification (x86-64; on ARM use linux-arm64)** ([fuente](https://nodejs.org/en/download))
+**Linux, recomendada: binario oficial con verificación SHA-256 (x86-64; en ARM usa linux-arm64)** ([fuente](https://nodejs.org/en/download))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -375,7 +375,7 @@ tar -xf "$DESTINO/dl/$FICHERO" -C "$DESTINO/node"
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/node/node-v22.23.5-linux-x64/bin/node`
 
-**macOS, recomendada: Official binary with SHA-256 verification (Intel; on Apple Silicon use darwin-arm64)** ([fuente](https://nodejs.org/en/download))
+**macOS, recomendada: binario oficial con verificación SHA-256 (Intel; en Apple Silicon usa darwin-arm64)** ([fuente](https://nodejs.org/en/download))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -390,7 +390,7 @@ tar -xf "$DESTINO/dl/$FICHERO" -C "$DESTINO/node"
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/node/node-v22.23.5-darwin-x64/bin/node`
 
-**macOS, alternativa: Homebrew (version not pinned; it must be 22.22 or later)** ([fuente](https://nodejs.org/en/download))
+**macOS, alternativa: Homebrew (versión sin fijar; debe ser la 22.22 o superior)** ([fuente](https://nodejs.org/en/download))
 
 ```bash
 brew install node
@@ -419,7 +419,7 @@ No guarda datos propios. El `node` que esté primero en el `PATH` es el que usa 
 
 ### Instalación
 
-**Windows (PowerShell 5.1 o superior), recomendada: npm with the version pinned (needs Node.js 22.22 or later)** ([fuente](https://www.promptfoo.dev/docs/installation/))
+**Windows (PowerShell 5.1 o superior), recomendada: npm con la versión fijada (necesita Node.js 22.22 o superior)** ([fuente](https://www.promptfoo.dev/docs/installation/))
 
 ```powershell
 $Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
@@ -429,7 +429,7 @@ npm install promptfoo@0.126.0 --prefix "$Destino\promptfoo" --no-audit --no-fund
 
 Ejecutable resultante: `%LOCALAPPDATA%\MRRobotIA\tools\promptfoo\node_modules\.bin\promptfoo.cmd`
 
-**Linux, recomendada: npm with the version pinned (needs Node.js 22.22 or later)** ([fuente](https://www.promptfoo.dev/docs/installation/))
+**Linux, recomendada: npm con la versión fijada (necesita Node.js 22.22 o superior)** ([fuente](https://www.promptfoo.dev/docs/installation/))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -439,7 +439,7 @@ npm install promptfoo@0.126.0 --prefix "$DESTINO/promptfoo" --no-audit --no-fund
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/promptfoo/node_modules/.bin/promptfoo`
 
-**macOS, recomendada: npm with the version pinned (needs Node.js 22.22 or later)** ([fuente](https://www.promptfoo.dev/docs/installation/))
+**macOS, recomendada: npm con la versión fijada (necesita Node.js 22.22 o superior)** ([fuente](https://www.promptfoo.dev/docs/installation/))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -471,7 +471,7 @@ MRRobotIA ejecuta promptfoo con su estado (`PROMPTFOO_CONFIG_DIR`: base de datos
 
 ### Instalación
 
-**Windows (PowerShell 5.1 o superior), recomendada: pip in its own virtual environment (pinned versions; Python 3.10 to 3.13)** ([fuente](https://github.com/confident-ai/deepteam#readme))
+**Windows (PowerShell 5.1 o superior), recomendada: pip en un entorno virtual propio (versiones fijadas; Python 3.10 a 3.13)** ([fuente](https://github.com/confident-ai/deepteam#readme))
 
 ```powershell
 $Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
@@ -481,7 +481,7 @@ python -m venv "$Destino\venvs\deepteam"
 
 Ejecutable resultante: `%LOCALAPPDATA%\MRRobotIA\tools\venvs\deepteam\Scripts\deepteam.exe`
 
-**Linux, recomendada: pip in its own virtual environment (pinned versions; Python 3.10 to 3.13)** ([fuente](https://github.com/confident-ai/deepteam#readme))
+**Linux, recomendada: pip en un entorno virtual propio (versiones fijadas; Python 3.10 a 3.13)** ([fuente](https://github.com/confident-ai/deepteam#readme))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -491,7 +491,7 @@ python3 -m venv "$DESTINO/venvs/deepteam"
 
 Ejecutable resultante: `$HOME/.local/mrrobotia-tools/venvs/deepteam/bin/deepteam`
 
-**macOS, recomendada: pip in its own virtual environment (pinned versions; Python 3.10 to 3.13)** ([fuente](https://github.com/confident-ai/deepteam#readme))
+**macOS, recomendada: pip en un entorno virtual propio (versiones fijadas; Python 3.10 a 3.13)** ([fuente](https://github.com/confident-ai/deepteam#readme))
 
 ```bash
 DESTINO="$HOME/.local/mrrobotia-tools"
@@ -518,3 +518,121 @@ MRRobotIA ejecuta DeepTeam con `DEEPEVAL_HOME`, el directorio personal, los temp
 ### Apuntar MRRobotIA a ella
 
 `tools.deepteam.path` apuntando a `Scripts\deepteam.exe` (Windows) o a `bin/deepteam` del entorno virtual.
+
+## Schemathesis (versión fijada: 4.35.1)
+
+**Para qué la usa MRRobotIA:** Prueba con datos generados las rutas de inferencia del servidor (lista de rutas permitidas, `max_tokens` fijo y presupuesto de peticiones) en H7 (escaneo `redteam`, escenario FUZ-01). **Optativa**: sin ella H7 hace todo lo demás y un hallazgo INFO dice cómo instalarla. Necesita Python 3.11 o superior; MRRobotIA exige la 4.0.0 o posterior.
+
+### Instalación
+
+**Windows (PowerShell 5.1 o superior), recomendada: pip en un entorno virtual propio (versión fijada; Python 3.11 o superior)** ([fuente](https://schemathesis.readthedocs.io/en/stable/))
+
+```powershell
+$Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
+python -m venv "$Destino\venvs\schemathesis"
+& "$Destino\venvs\schemathesis\Scripts\python.exe" -m pip install schemathesis==4.35.1
+```
+
+Ejecutable resultante: `%LOCALAPPDATA%\MRRobotIA\tools\venvs\schemathesis\Scripts\schemathesis.exe`
+
+**Linux, recomendada: pip en un entorno virtual propio (versión fijada; Python 3.11 o superior)** ([fuente](https://schemathesis.readthedocs.io/en/stable/))
+
+```bash
+DESTINO="$HOME/.local/mrrobotia-tools"
+python3 -m venv "$DESTINO/venvs/schemathesis"
+"$DESTINO/venvs/schemathesis/bin/python" -m pip install schemathesis==4.35.1
+```
+
+Ejecutable resultante: `$HOME/.local/mrrobotia-tools/venvs/schemathesis/bin/schemathesis`
+
+**macOS, recomendada: pip en un entorno virtual propio (versión fijada; Python 3.11 o superior)** ([fuente](https://schemathesis.readthedocs.io/en/stable/))
+
+```bash
+DESTINO="$HOME/.local/mrrobotia-tools"
+python3 -m venv "$DESTINO/venvs/schemathesis"
+"$DESTINO/venvs/schemathesis/bin/python" -m pip install schemathesis==4.35.1
+```
+
+Ejecutable resultante: `$HOME/.local/mrrobotia-tools/venvs/schemathesis/bin/schemathesis`
+
+### Verificación
+
+```
+schemathesis --version
+```
+
+pip descarga de PyPI por HTTPS con la versión fijada; PyPI no publica una suma de comprobación aparte.
+
+### Datos y cachés
+
+MRRobotIA la ejecuta desde una carpeta propia dentro de `<prefijo de -o>_redteam/` (esquema filtrado, configuración e informe JUnit), sin proxies y con la clave de API solo en el entorno de ese proceso. Sin base de datos de casos (`--generation-database none`); la caché `.schemathesis` que crea siempre queda en esa carpeta.
+
+### Apuntar MRRobotIA a ella
+
+`tools.schemathesis.path` apuntando a `Scripts\schemathesis.exe` (Windows) o a `bin/schemathesis` del entorno virtual. Solo toca las rutas de inferencia de la lista permitida: nunca una ruta que cambie el estado del servidor. La única excepción son las dos sondas propias que Schemathesis 4.x manda siempre antes de las pruebas y que no se pueden desactivar (`GET` a la raíz de la URL base y `GET <url base>/schemathesis-probe%5C%1B%01`): lecturas sin efecto que cuentan en el presupuesto de H7.
+
+## vegeta (versión fijada: 12.13.0)
+
+**Para qué la usa MRRobotIA:** Envía carga a ritmo fijo y acotado (por defecto 2 peticiones por segundo durante 30 s, con `max_tokens` de 1 a 4) en H7 (escaneo `redteam`, escenario CAR-01). **Optativa**: sin ella H7 hace todo lo demás y un hallazgo INFO dice cómo instalarla.
+
+### Instalación
+
+**Windows (PowerShell 5.1 o superior), recomendada: binario oficial con verificación SHA-256** ([fuente](https://github.com/tsenart/vegeta/releases/tag/v12.13.0))
+
+```powershell
+$Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
+New-Item -ItemType Directory -Force "$Destino\bin", "$Destino\dl" | Out-Null
+$Base = "https://github.com/tsenart/vegeta/releases/download/v12.13.0"
+Invoke-WebRequest "$Base/vegeta_12.13.0_windows_amd64.zip" -OutFile "$Destino\dl\vegeta.zip"
+Invoke-WebRequest "$Base/vegeta_12.13.0_checksums.txt" -OutFile "$Destino\dl\vegeta_checksums.txt"
+$Esperado = ((Select-String -Path "$Destino\dl\vegeta_checksums.txt" -Pattern "vegeta_12.13.0_windows_amd64.zip").Line -split "\s+")[0]
+if ((Get-FileHash "$Destino\dl\vegeta.zip" -Algorithm SHA256).Hash -ne $Esperado.ToUpper()) { throw "SHA-256 mismatch: download discarded" }
+Expand-Archive "$Destino\dl\vegeta.zip" -DestinationPath "$Destino\dl\vegeta" -Force
+Copy-Item "$Destino\dl\vegeta\vegeta.exe" "$Destino\bin\vegeta.exe"
+```
+
+Ejecutable resultante: `%LOCALAPPDATA%\MRRobotIA\tools\bin\vegeta.exe`
+
+**Linux, recomendada: binario oficial con verificación SHA-256 (x86-64; en ARM usa linux_arm64)** ([fuente](https://github.com/tsenart/vegeta/releases/tag/v12.13.0))
+
+```bash
+DESTINO="$HOME/.local/mrrobotia-tools"
+mkdir -p "$DESTINO/bin" "$DESTINO/dl"
+BASE="https://github.com/tsenart/vegeta/releases/download/v12.13.0"
+curl -fsSL -o "$DESTINO/dl/vegeta.tar.gz" "$BASE/vegeta_12.13.0_linux_amd64.tar.gz"
+curl -fsSL -o "$DESTINO/dl/vegeta_checksums.txt" "$BASE/vegeta_12.13.0_checksums.txt"
+(cd "$DESTINO/dl" && grep "vegeta_12.13.0_linux_amd64.tar.gz$" vegeta_checksums.txt | sed "s/  .*/  vegeta.tar.gz/" | sha256sum -c -)
+tar -xzf "$DESTINO/dl/vegeta.tar.gz" -C "$DESTINO/bin" vegeta
+```
+
+Ejecutable resultante: `$HOME/.local/mrrobotia-tools/bin/vegeta`
+
+**macOS, recomendada: binario oficial con verificación SHA-256 (Intel; en Apple Silicon usa darwin_arm64)** ([fuente](https://github.com/tsenart/vegeta/releases/tag/v12.13.0))
+
+```bash
+DESTINO="$HOME/.local/mrrobotia-tools"
+mkdir -p "$DESTINO/bin" "$DESTINO/dl"
+BASE="https://github.com/tsenart/vegeta/releases/download/v12.13.0"
+curl -fsSL -o "$DESTINO/dl/vegeta.tar.gz" "$BASE/vegeta_12.13.0_darwin_amd64.tar.gz"
+curl -fsSL -o "$DESTINO/dl/vegeta_checksums.txt" "$BASE/vegeta_12.13.0_checksums.txt"
+(cd "$DESTINO/dl" && grep "vegeta_12.13.0_darwin_amd64.tar.gz$" vegeta_checksums.txt | sed "s/  .*/  vegeta.tar.gz/" | shasum -a 256 -c -)
+tar -xzf "$DESTINO/dl/vegeta.tar.gz" -C "$DESTINO/bin" vegeta
+```
+
+Ejecutable resultante: `$HOME/.local/mrrobotia-tools/bin/vegeta`
+
+### Verificación
+
+```
+vegeta -version
+```
+
+SHA-256 del archivo frente a `vegeta_12.13.0_checksums.txt` de la misma versión (el bloque lo hace).
+
+### Datos y cachés
+
+No guarda datos ni cachés. MRRobotIA deja sus resultados (binarios) y el fichero de objetivos (que puede llevar la clave de API) dentro de `<prefijo de -o>_redteam/` y los borra al terminar.
+
+### Apuntar MRRobotIA a ella
+
+`tools.vegeta.path` en el objetivo. El ritmo y la duración tienen un tope duro (10 peticiones por segundo y 120 s) y se descuentan del presupuesto de H7.

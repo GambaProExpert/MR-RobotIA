@@ -289,7 +289,8 @@ class H2Exposicion(Modulo):
                           "Revisa la configuración de 'exposure' en el objetivo.")]
 
     def _auditar_servidores(self, objetivo):
-        cfg = objetivo.get("exposure") or {}
+        cfg = objetivo.get("exposure")
+        cfg = cfg if isinstance(cfg, dict) else {}      # como `destino_declarado`: un valor raro no tumba el módulo
         destino = destino_declarado(objetivo)
         servidores = self.contexto.servidores
         omision = self.motivo_omision_activa(objetivo, red.es_host_local(destino.host))

@@ -18,6 +18,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mrrobotia.nucleo import redactar
 from mrrobotia.red import decodificar
 
 TIMEOUT_POWERSHELL = 30     # s; Get-CimInstance puede tardar en equipos cargados
@@ -311,7 +312,7 @@ def enumerar():
 
 def leer_entorno(pid, variables, raiz="/proc"):
     """Variables de la tabla `variables` (nombre -> ¿secreta?) presentes en el entorno del
-    proceso. Una secreta se guarda como True, jamás su valor. {} si no es legible: solo
+    proceso. Una secreta se guarda como True, jamás su valor; en las demás se enmascaran las credenciales de una URL. {} si no es legible: solo
     existe en Linux y solo para el propietario del proceso o root."""
     try:
         with open(os.path.join(raiz, str(int(pid)), "environ"), "rb") as f:
@@ -323,8 +324,17 @@ def leer_entorno(pid, variables, raiz="/proc"):
         nombre, igual, valor = entrada.partition(b"=")
         clave = decodificar(nombre)
         if igual and clave in variables:
-            resultado[clave] = True if variables[clave] else decodificar(valor)
+            resultado[clave] = True if variables[clave] else _sin_credenciales(decodificar(valor))
     return resultado
+
+
+def _sin_credenciales(valor):
+    """Valor de una variable NO secreta con las credenciales que pueda llevar una URL enmascaradas (`usuario:clave@`,
+    `token@`, `?token=`, `&api_key=`...): `LLAMA_ARG_*`, `VLLM_*` o `HTTP_PROXY` no son secretas por su nombre, pero su
+    valor sí puede serlo. Reutiliza la máscara de `nucleo.redactar` (la única vía hacia el informe) y la detección de
+    `Perfil._sanear`; se conserva el resto (el host sigue sirviendo a H6)."""
+    from mrrobotia.perfiles.base import _RE_CREDENCIAL_URL     # import local: `perfiles` importa `red`, que no importa esto
+    return redactar(_RE_CREDENCIAL_URL.sub("://***@", valor))
 
 
 def entorno_legible(pid, raiz="/proc"):

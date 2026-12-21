@@ -5,6 +5,7 @@ MRRobotIA: defensive posture auditor for self-hosted LLM deployments (bachelor's
 Usage:
   mrrobotia -t target.json [-a] [-o report_prefix] [-s SCANS] [-x SCANS]
   mrrobotia -l
+  mrrobotia -t target.json -a --retest previous_report.json
   mrrobotia --check-tools [-t target.json] [--os windows|linux|macos]
   python -m mrrobotia -t target.json
 
@@ -40,7 +41,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from mrrobotia import herramientas, instalacion, nucleo
+from mrrobotia import __version__, herramientas, instalacion, nucleo
 from mrrobotia.modulos.m2_integridad import M2Integridad
 from mrrobotia.modulos.m3_configuracion import M3Configuracion
 from mrrobotia.modulos.h2_identificacion import H2Identificacion, destino_declarado
@@ -54,7 +55,7 @@ from mrrobotia.modulos.h4_garak import H4Garak
 from mrrobotia.modulos.h5_deepteam import H5Deepteam
 from mrrobotia.modulos.h5_promptfoo import H5Promptfoo
 from mrrobotia.modulos.h6_salidas import H6Salidas
-from mrrobotia.modulos.h7_redteam import H7RedTeam
+from mrrobotia.modulos.h7_redteam import H7RedTeam, cargar_catalogo, cargar_retest
 
 # La identificación no es un módulo más: corre siempre y primero, y su Contexto lo reciben
 # los demás, sea cual sea la selección de --scan.
@@ -204,7 +205,8 @@ def _overrides_de(ruta):
     if not ruta:
         return {}
     try:
-        datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
+        # Con BOM, como el objetivo (PowerShell 5.1 lo escribe con `Out-File -Encoding utf8`).
+        datos = json.loads(Path(ruta).read_text(encoding="utf-8-sig"))
     except OSError as e:
         sys.exit(f"Cannot read the target file ({type(e).__name__}): {ruta}")
     except ValueError:
@@ -215,8 +217,12 @@ def _overrides_de(ruta):
 
 def _estado_herramienta(herramienta, overrides):
     """(estado, detección, origen) de una herramienta. Estados: ok, missing, old, unreadable."""
-    conf = overrides.get(herramienta.nombre) or {}
-    ruta_decl = conf.get("path") if isinstance(conf, dict) else None
+    conf = overrides.get(herramienta.nombre)
+    ruta_decl = herramientas.ruta_declarada(herramienta, overrides)
+    if conf is not None and not (isinstance(conf, dict) and (ruta_decl or conf.get("path") in (None, ""))):
+        det = herramientas.Deteccion(False, None, None,
+                                     'tools.%s must be an object such as {"path": "..."}' % herramienta.nombre)
+        return "missing", det, "target file"
     if ruta_decl and not Path(ruta_decl).is_file():
         det = herramientas.Deteccion(False, None, None, "tools.%s.path does not point to a file" % herramienta.nombre)
         return "missing", det, "target file"
@@ -289,7 +295,7 @@ def _preparar_salida(prefijo):
         carpeta.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryFile(dir=carpeta):
             pass
-        for ext in (".json", ".md"):
+        for ext in (".json", ".md", "_deteccion.md"):
             if Path(prefijo + ext).is_dir():
                 raise IsADirectoryError(prefijo + ext)
     except OSError as e:
@@ -337,9 +343,16 @@ def main():
     ap.add_argument("--os", choices=instalacion.SISTEMAS, default=None,
                     help="With --check-tools: show the install instructions of this system instead of the "
                          "current one")
+    ap.add_argument("--retest", metavar="REPORT.json", default=None,
+                    help="H7: repeat ONLY the scenarios that failed in a previous report (its h7.retest block) against the "
+                         "same target (-t), with a new run id and the same double consent (-a and allow_active), and compare "
+                         "each one: corregido (fixed), sigue (still fails) or empeora (worse). Implies -s redteam; it cannot "
+                         "be combined with another -s. A report from another server is not compared")
     ap.add_argument("--server", choices=["auto", "llama.cpp", "vllm"], default="auto",
                     help="Force the type of server to audit instead of detecting it (default: auto). "
                          "If the detected one differs, a warning is issued and the forced one is used")
+    ap.add_argument("--version", action="version", version=f"mrrobotia {__version__}",
+                    help="Show the version of MRRobotIA and exit")
     ap.add_argument("--declared-only", action="store_true",
                     help="Audit only the server of the endpoint or port declared in the target file: "
                          "no other candidates are probed and the host's other servers are not audited")
@@ -367,6 +380,19 @@ def main():
     except ValueError:
         sys.exit(f"The target file is not valid JSON: {ruta_objetivo}")
 
+    retest_previo = None
+    if args.retest:
+        if (args.scan or "all").strip().lower() not in ("all", "redteam"):
+            sys.exit("--retest implies -s redteam and cannot be combined with another -s.")
+        if args.skip and "redteam" in _expandir(args.skip)[0]:
+            sys.exit("--retest repeats the redteam scan: do not skip it with -x.")
+        catalogo, error = cargar_catalogo()
+        if error:
+            sys.exit(f"--retest: the H7 catalog could not be read ({error}).")
+        retest_previo, error = cargar_retest(args.retest, set(catalogo))
+        if error:
+            sys.exit(f"--retest: {error}.")
+        args.scan = "redteam"
     seleccion, forzar_pasivo = _resolver_escaneo(args.scan, args.skip)
     if args.declared_only and destino_declarado(objetivo).puerto is None:
         sys.exit("--declared-only: the target file declares no server. Set 'endpoint' "
@@ -403,6 +429,8 @@ def main():
             informe.omitir(m, "excluido con --skip" if m.etiqueta_escaneo in excluidos
                            else "no seleccionado con --scan")
             continue
+        if isinstance(m, H7RedTeam):
+            m.retest_previo = retest_previo
         m.activos_ok = activos_ok   # los módulos híbridos (p. ej. H2, H3) autogatean su parte activa
         if hasattr(m, "pedido_explicito"):
             m.pedido_explicito = seleccion is not None and m.etiqueta_escaneo in seleccion
@@ -413,7 +441,7 @@ def main():
             informe.notas.append(f"{m.nombre} ({m.titulo}) omitido: {motivo}.")
             informe.omitir(m, motivo)
             continue
-        if m.requiere_servidor and not hay_servidor:
+        if m.requiere_servidor and not hay_servidor and not (hasattr(m, "admite_sin_servidor") and m.admite_sin_servidor(objetivo)):
             informe.notas.append(
                 f"{m.nombre} ({m.titulo}) omitido: el análisis del host es solo para máquinas con un "
                 "servidor llama.cpp o vLLM y no se ha identificado ninguno. Si lo hay, fuerza el tipo "
@@ -426,6 +454,14 @@ def main():
         if bloque and getattr(m, "clave_bloque", ""):
             informe.bloques[m.clave_bloque] = bloque
 
+    reglas = next((m.deteccion_md for m in MODULOS if isinstance(m, H7RedTeam)
+                   and m.nombre in informe.modulos_ejecutados and m.deteccion_md), None)
+    if reglas:
+        try:
+            Path(args.out + "_deteccion.md").write_text(reglas, encoding="utf-8")
+            informe.deteccion = Path(args.out + "_deteccion.md").name
+        except OSError as e:
+            informe.notas.append(f"No se pudo escribir el fichero de reglas de detección ({type(e).__name__}).")
     try:
         Path(args.out + ".json").write_text(informe.to_json(), encoding="utf-8")
         Path(args.out + ".md").write_text(informe.to_markdown(), encoding="utf-8")

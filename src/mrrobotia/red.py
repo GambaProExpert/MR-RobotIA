@@ -283,12 +283,21 @@ class Fila:
 
 def filas_tabla_tcp_todas(datos, familia):
     """`Fila`s de lo que devuelve `GetExtendedTcpTable` con `TCP_TABLE_OWNER_PID_ALL` (IPv4: 24 bytes por fila;
-    IPv6: 56). Pura. Los puertos vienen en orden de red. Un TIME_WAIT trae PID 0."""
+    IPv6: 56). Pura. Los puertos vienen en orden de red. Un TIME_WAIT trae PID 0. Ver `filas_tabla_tcp_todas_y_tope`
+    para saber si la tabla se recortó a `MAX_FILAS_TABLA`."""
+    return filas_tabla_tcp_todas_y_tope(datos, familia)[0]
+
+
+def filas_tabla_tcp_todas_y_tope(datos, familia):
+    """(filas, recortada): como `filas_tabla_tcp_todas`, y si la tabla traía más de `MAX_FILAS_TABLA` filas y se
+    recortó. Una tabla recortada no es completa: quien la use no puede dar «sin filas» por «sin conexiones»."""
     ipv4 = familia == socket.AF_INET
     tam = 24 if ipv4 else 56
-    filas = []
+    filas, recortada = [], False
     try:
-        total = min(struct.unpack_from("<I", datos, 0)[0], MAX_FILAS_TABLA)
+        declaradas = struct.unpack_from("<I", datos, 0)[0]
+        recortada = declaradas > MAX_FILAS_TABLA
+        total = min(declaradas, MAX_FILAS_TABLA)
         for i in range(total):
             o = 4 + i * tam
             if ipv4:
@@ -303,24 +312,36 @@ def filas_tabla_tcp_todas(datos, familia):
                               ESTADOS_TCP_WINDOWS.get(estado, str(estado)), pid))
     except (struct.error, ValueError):
         pass
-    return filas
+    return filas, recortada
+
+
+_ERROR_BUFFER_INSUFICIENTE = 122
+_INTENTOS_TABLA = 3         # lecturas de la tabla si crece entre preguntar su tamaño y leerla
 
 
 def leer_sockets_windows():
     """(filas, fallo): las conexiones TCP del sistema con su PID (API de Windows, sin PowerShell ni elevación) y si
-    la lectura falló (la API no existe, lanzó o devolvió un error en alguna de las dos familias). Con `fallo`, las
-    filas pueden ser [] o parciales: «sin filas» no es entonces «sin conexiones». La tabla UDP de Windows no da la
-    dirección remota: no sirve para H6 y no se lee."""
+    la lectura falló (la API no existe, lanzó o devolvió un error en alguna de las dos familias, o una tabla superó
+    `MAX_FILAS_TABLA` y se recortó). Con `fallo`, las filas pueden ser [] o parciales: «sin filas» no es entonces
+    «sin conexiones». Si la tabla crece entre las dos llamadas a la API, se reintenta hasta `_INTENTOS_TABLA` veces
+    con el tamaño que esta devuelve. La tabla UDP de Windows no da la dirección remota: no sirve para H6 y no se
+    lee."""
     filas, fallo = [], False
     try:
         consulta = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
         for familia in (socket.AF_INET, socket.AF_INET6):
             tamano = ctypes.c_ulong(0)
             consulta(None, ctypes.byref(tamano), False, familia, _TCP_TABLA_TODAS, 0)
-            memoria = ctypes.create_string_buffer(tamano.value + 8 * _HOLGURA_TABLA)
-            tamano = ctypes.c_ulong(len(memoria))
-            if consulta(memoria, ctypes.byref(tamano), False, familia, _TCP_TABLA_TODAS, 0) == 0:
-                filas += filas_tabla_tcp_todas(memoria.raw, familia)
+            for _ in range(_INTENTOS_TABLA):
+                memoria = ctypes.create_string_buffer(tamano.value + 8 * _HOLGURA_TABLA)
+                tamano = ctypes.c_ulong(len(memoria))
+                codigo = consulta(memoria, ctypes.byref(tamano), False, familia, _TCP_TABLA_TODAS, 0)
+                if codigo != _ERROR_BUFFER_INSUFICIENTE:
+                    break
+            if codigo == 0:
+                leidas, recortada = filas_tabla_tcp_todas_y_tope(memoria.raw, familia)
+                filas += leidas
+                fallo = fallo or recortada
             else:
                 fallo = True
     except (AttributeError, OSError, ValueError):
@@ -345,9 +366,16 @@ def _ip_de_proc_net(hexa):
 def filas_proc_net(texto, proto, inodo_pid):
     """`Fila`s de un `/proc/net/{tcp,tcp6,udp,udp6}`. `proto` es el nombre del fichero. `inodo_pid` mapea el
     inodo de un socket al PID del proceso observado que lo tiene: el resto sale con pid None, salvo el inodo 0
-    (TIME_WAIT, no atribuible), que sale con pid 0. Pura."""
+    (TIME_WAIT, no atribuible), que sale con pid 0. Pura. Ver `filas_proc_net_y_tope` para saber si se recortó."""
+    return filas_proc_net_y_tope(texto, proto, inodo_pid)[0]
+
+
+def filas_proc_net_y_tope(texto, proto, inodo_pid):
+    """(filas, recortada): como `filas_proc_net`, y si el fichero traía más de `MAX_FILAS_TABLA` filas y se recortó."""
     filas = []
-    for linea in (texto or "").splitlines()[1:MAX_FILAS_TABLA]:
+    lineas = (texto or "").splitlines()
+    recortada = len(lineas) - 1 > MAX_FILAS_TABLA
+    for linea in lineas[1:MAX_FILAS_TABLA + 1]:
         c = linea.split()
         if len(c) < 10:
             continue
@@ -364,14 +392,14 @@ def filas_proc_net(texto, proto, inodo_pid):
                               inodo_pid.get(inodo, 0 if inodo == "0" else None)))
         except (ValueError, OSError):
             continue
-    return filas
+    return filas, recortada
 
 
 def leer_sockets_linux(pids, raiz="/proc"):
     """(filas, sin_permiso, fallo) de la vista de red del primer proceso de `pids` (su espacio de nombres: sirve en
     un contenedor). Los inodos se resuelven solo en los `fd` de `pids`: si alguno no se puede leer, `sin_permiso`.
-    `fallo`: no se pudo leer `net/tcp` (siempre existe) o una de las tablas que existen dio error; entonces «sin
-    filas» no es «sin conexiones». Que falten `tcp6` o `udp6` (sin IPv6) no es un fallo."""
+    `fallo`: no se pudo leer `net/tcp` (siempre existe), una de las tablas que existen dio error o alguna superó
+    `MAX_FILAS_TABLA` y se recortó; entonces «sin filas» no es «sin conexiones». Que falten `tcp6` o `udp6` (sin IPv6) no es un fallo."""
     inodos, sin_permiso = {}, False
     for pid in sorted(pids):
         try:
@@ -391,7 +419,9 @@ def leer_sockets_linux(pids, raiz="/proc"):
     for proto in ("tcp", "tcp6", "udp", "udp6"):
         try:
             with open(f"{base}/{proto}", encoding="ascii", errors="replace") as f:
-                filas += filas_proc_net(f.read(), proto, inodos)
+                nuevas, recortada = filas_proc_net_y_tope(f.read(), proto, inodos)
+            filas += nuevas
+            error = error or recortada
             leidas.add(proto)
         except FileNotFoundError:
             continue

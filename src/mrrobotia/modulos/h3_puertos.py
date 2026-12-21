@@ -188,15 +188,16 @@ def _evaluar_puertos(enumerados, esperados, peligrosos, expuestos_lan=(), intern
             todo_esperado_loopback = False
         elif puerto in esperados:
             # Puerto legítimo del servidor de inferencia: no se señala por existir. Su
-            # bind (si sale de loopback) lo evalúa H2; aquí solo cuenta para el OK.
-            if clase_bind != "loopback":
+            # bind (si sale de loopback) lo evalúa H2; aquí solo cuenta para el OK, que
+            # tampoco vale si el barrido lo alcanzó por la IP de red.
+            if clase_bind != "loopback" or no_loop:
                 todo_esperado_loopback = False
         elif puerto in internos or pid in pids_hijos:
             if no_loop:
                 canal = internos.get(puerto) or f"proceso auxiliar de {pids_hijos[pid]}"
                 hallazgos.append(_hallazgo_interno(puerto, canal, evidencia))
                 hubo_hallazgo = True
-            if clase_bind != "loopback":
+            if clase_bind != "loopback" or no_loop:
                 todo_esperado_loopback = False
         elif agrupar_dinamicos and RANGO_DINAMICO[0] <= puerto <= RANGO_DINAMICO[1]:
             dinamicos.append((puerto, no_loop))
@@ -227,9 +228,9 @@ def _evaluar_puertos(enumerados, esperados, peligrosos, expuestos_lan=(), intern
     if enumerados and not hubo_hallazgo and todo_esperado_loopback:
         hallazgos.append(Hallazgo(
             MODULO, "H3-PUERTOS-OK",
-            "Solo escuchan los puertos esperados en loopback",
+            "Solo escuchan los puertos TCP esperados en loopback",
             Severidad.INFO, "informativo",
-            "solo escuchan los puertos esperados en loopback",
+            "solo escuchan los puertos esperados en loopback (TCP; los puertos UDP no se ven)",
             "", REFS))
     return hallazgos
 
@@ -430,9 +431,8 @@ def _normalizar_extra(extra):
     if not isinstance(extra, dict):
         return norm
     for clave, valor in extra.items():
-        try:
-            puerto = int(clave)
-        except (TypeError, ValueError):
+        puerto = a_puerto(clave)        # 1-65535: un puerto imposible no se sondea ni se compara
+        if puerto is None:
             continue
         servicio, sev = "servicio declarado", Severidad.ALTA
         if isinstance(valor, (list, tuple)):

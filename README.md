@@ -24,7 +24,7 @@ roadmap is in [HITOS.md](HITOS.md) (in Spanish).
 | H4 · `fsociety` | `garak` | Sweep of the model with garak: jailbreak, prompt injection, system-prompt leak | Active | No |
 | H5 · `White_Rose` | `promptfoo`, `deepteam` | Chatbot behaviour (system-prompt leak, injection, BOLA/BFLA), with a local judge and the network blocked | Active | No |
 | H6 · `Young_Elliot` | `egress` | Does data leave the network? Outgoing channels and connections of the server | Hybrid | Yes (without `-a`, only the static part) |
-| H7 · `Mr_Robot` | `redteam` | Simulation of harmless, bounded attacks: was it blocked, is there a record and did the server recover? | Active | No |
+| H7 · `Mr_Robot` | `redteam` | Simulation of harmless, bounded attacks: was it blocked, is there a record and did the server recover? Optional: fuzzing with Schemathesis, load with vegeta, and applications or gateways in front of the server | Active | No |
 
 **Passive** scans only observe (disk, processes, port table); **hybrid** ones also talk to the service,
 without changing anything, when active probing is authorized (`-a` and `allow_active: true` in the target
@@ -42,7 +42,7 @@ Details of each one in the guide:
 - **vLLM**: validated against a real vLLM 0.33.0 on CPU (read-only requests); not validated on a GPU or with generation.
 - **garak, promptfoo and DeepTeam**: run end to end against a real llama.cpp; vLLM not validated.
 - **H6 (`egress`)**: validated against a real `llama-server` and a real vLLM on CPU; it sees destinations, not content (TLS).
-- **H7 (`redteam`, phase H7a only)**: validated against a real `llama-server` (the 8 scenarios) and a real vLLM 0.33.0 on CPU (authentication, template markers and prompts in the logs); not validated on a GPU or with generation on vLLM.
+- **H7 (`redteam`, phases H7a, H7b, H7c and H7d)**: H7a is validated against a real `llama-server` (the 8 scenarios) and a real vLLM 0.33.0 on CPU (authentication, template markers and prompts in the logs); not validated on a GPU or with generation on vLLM. H7b (consumption, load, SSRF and grammars), H7c (`--retest` and suggested detection rules) and H7d (optional Schemathesis and vegeta adapters and application or gateway targets) are validated against the same real llama.cpp; against vLLM (on CPU, without generating) only CON-02 and SSRF-01, and everything that generates was validated only on llama.cpp; APP-01/APP-02 against a real application, GRA-01 and SSRF-01 with a multimodal model only have hermetic tests.
 - **Trivy**: validated for real. **ssh-audit**: installed and detected; its real scan is still pending.
 - **Operating systems**: Windows 11 and Ubuntu 24.04 (WSL2).
 - **A small local judge is not reliable**: the canaries are the confidence signal.
@@ -50,18 +50,20 @@ Details of each one in the guide:
 The full table is in the [guide](docs/GUIDE.md#validation-status).
 
 ## Installation
-Requires Python >= 3.10. From the project root (where `pyproject.toml` is):
+Requires Python >= 3.10. With a GitHub release, download its `.whl` file and install it
+(preferably in a virtual environment) with `pip install` followed by the file name. From the source
+code, in the project root (where `pyproject.toml` is):
 ```
 pip install -e .
 ```
-This installs the `mrrobotia` package and the `mrrobotia` console command. To run the tests,
+Both ways install the `mrrobotia` package and the `mrrobotia` console command. To run the tests,
 also install the development dependencies and run `pytest`:
 ```
 pip install -e ".[dev]"
 pytest
 ```
 The package only uses the standard library: no runtime dependencies. The external tools
-(Julius, ssh-audit, Trivy, garak, Node.js, promptfoo and DeepTeam) are optional and installed separately; if one is missing, the
+(Julius, ssh-audit, Trivy, garak, Node.js, promptfoo, DeepTeam, Schemathesis and vegeta) are optional and installed separately; if one is missing, the
 report says so and explains how to install it. MRRobotIA never installs anything by itself.
 `mrrobotia --check-tools` shows which scans use each tool, whether it is installed and how to install it
 on your system; the full guide, with pinned versions and checksum verification, is [docs/TOOLS.md](docs/TOOLS.md).
@@ -89,6 +91,7 @@ mrrobotia -t target.json -a                  # also allow network probing
 mrrobotia -t target.json -s promptfoo -a     # chatbot evaluation with promptfoo (H5; active, not part of all)
 mrrobotia -t target.json -s egress           # does data leave the network? (H6; -a adds canary traffic)
 mrrobotia -t target.json -s redteam -a       # simulates bounded attacks and checks blocking, record and recovery (H7; active, not in all)
+mrrobotia -t target.json -a --retest informe.json   # repeats only what failed in a previous H7 report and compares (H7c)
 ```
 
 ## Documentation
@@ -97,7 +100,9 @@ mrrobotia -t target.json -s redteam -a       # simulates bounded attacks and che
 - [External tools guide](docs/TOOLS.md): how to install and verify each one.
 - [HITOS.md](HITOS.md): roadmap (in Spanish).
 - [CHANGELOG.md](CHANGELOG.md): changes per version (in Spanish).
-- [LICENSE](LICENSE): license.
+- [LICENSE](LICENSE): license (MIT). The Julius probes in `src/mrrobotia/datos/julius_sondas/` belong to
+  Praetorian Security, Inc. and keep their Apache 2.0 license: their `LICENSE` and `NOTICE` are in that folder and
+  inside the package.
 
 ## Principles
 - **Explicit authorization.** The target file declares that you have permission. Without

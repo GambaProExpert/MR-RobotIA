@@ -298,6 +298,15 @@ def resolver_servidor(motor, clave, bloque, sujeto, clave_env_defecto, nombre_mo
         url, modelo_s = sujeto
         modelo = modelo or modelo_s
         mismo = True
+    host = host_de_url(url)[0]
+    if not es_destino_local(host) and not j.get("allow_non_local"):
+        # Antes de preguntarle nada: a un servidor que no es local no se le manda ni la petición de /v1/models.
+        return None, (f"{motor}.{clave}.url ({host}) no es local: nada puede salir de la red. "
+                      f"Si lo aceptas, pon {motor}.{clave}.allow_non_local=true")
+    if modelo is None and sujeto and mismo_servidor(url, sujeto[0]):
+        # El propio servidor del chatbot: sirve el modelo del sujeto. No hace falta preguntarle (y con --api-key,
+        # /v1/models exige la clave: sin ella el juez quedaba rechazado como si no fuera local).
+        modelo = sujeto[1]
     elif modelo is None:
         modelo = nombre_modelo(url)
         if modelo is None:
@@ -308,10 +317,6 @@ def resolver_servidor(motor, clave, bloque, sujeto, clave_env_defecto, nombre_mo
     if sujeto and not mismo and mismo_servidor(url, sujeto[0]) and (
             j.get("model") is None or sujeto[1] == "llama.cpp" or mismo_modelo(modelo, sujeto[1])):
         mismo = True
-    host = host_de_url(url)[0]
-    if not es_destino_local(host) and not j.get("allow_non_local"):
-        return None, (f"{motor}.{clave}.url ({host}) no es local: nada puede salir de la red. "
-                      f"Si lo aceptas, pon {motor}.{clave}.allow_non_local=true")
     return {"url": url, "modelo": modelo, "clave_env": j.get("api_key_env") or clave_env_defecto, "mismo": mismo,
             "host": host, "no_local": not es_destino_local(host)}, None
 

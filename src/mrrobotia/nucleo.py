@@ -1,7 +1,7 @@
 """
 Núcleo de MRRobotIA: auditor de postura DEFENSIVA para despliegues locales de LLM.
 
-Principios de diseño (citar en la memoria del TFG):
+Principios de diseño:
 - Solo se audita infraestructura propia o con autorización escrita. El fichero de
   objetivo declara esa autorización y, sin ella, la herramienta no se ejecuta.
 - Lectura por defecto. Un módulo "activo" (que interactúa con el servicio) solo
@@ -16,6 +16,7 @@ import json
 import platform
 import re
 import socket
+import urllib.parse
 from collections import Counter
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
@@ -99,12 +100,29 @@ class Hallazgo:
 # (`req_template*`) no se muestran. El nombre de una variable de entorno (`api_key_env`) no es un
 # secreto y se conserva.
 _CLAVES_SECRETAS = {"api_key", "apikey", "key", "token", "secret", "password", "passphrase"}
+# Fragmentos que delatan un secreto en una clave que el objetivo no define pero el usuario puede añadir (`hf_token`,
+# `db_password`, `openai_api_key`...). Solo cuentan con un valor de texto: `api_key_expected: true` o `token_limit: 5` no.
+_FRAGMENTOS_SECRETOS = ("password", "passwd", "passphrase", "secret", "api_key", "apikey", "private_key", "credential",
+                        "cookie")
+# Lo que nombra una variable de entorno o un fichero no es el secreto (`api_key_env`, `key_env_var`, `ssl_keyfile`).
+_SUFIJOS_NO_SECRETOS = ("_env", "_env_var", "_file", "_path", "_dir")
 _RE_USUARIO_URL = re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+@")
+_RE_SECRETO_EN_CONSULTA = re.compile(
+    r"([?&](?:api[_-]?key|key|token|access[_-]?token|auth|secret|password|sig|signature)=)[^&#\s]+", re.IGNORECASE)
 
 
 def _es_clave_secreta(clave):
     k = str(clave).lower()
     return k in _CLAVES_SECRETAS or k.startswith("client_key")
+
+
+def _parece_clave_secreta(clave):
+    """Clave que no está en la lista pero por su nombre guarda un secreto: `hf_token`, `access_token`, `db_password`.
+    `max_tokens` o `tokens` no lo son (el «token» tiene que ser una palabra de la clave, no un plural)."""
+    k = str(clave).lower().replace("-", "_")
+    if k.endswith(_SUFIJOS_NO_SECRETOS):
+        return False
+    return any(f in k for f in _FRAGMENTOS_SECRETOS) or "token" in k.split("_")
 
 
 def _redactar_h5(bloque):
@@ -122,39 +140,45 @@ def _redactar_h5(bloque):
         elif kl == "custom_tests" and isinstance(v, list):
             salida[k] = f"<{len(v)} pruebas>"
         else:
-            salida[k] = redactar(v)
+            salida[k] = _redactar_entrada(k, v)
     return salida
+
+
+def _redactar_entrada(k, v):
+    """Valor de la clave `k` de un diccionario del objetivo, tal como puede ir al informe."""
+    kl = str(k).lower()
+    if kl in ("promptfoo", "deepteam") and isinstance(v, dict):
+        return _redactar_h5(v)
+    if _es_clave_secreta(k) and v is not None:
+        return "***"
+    if _parece_clave_secreta(k) and isinstance(v, str) and v.strip():
+        return "***"
+    if kl == "headers":
+        return {h: "***" for h in v} if isinstance(v, dict) else "***"
+    if kl.startswith("req_template") and v is not None:
+        return "<plantilla>"
+    return redactar(v)
 
 
 def redactar(valor):
     """Copia de `valor` (el objetivo, por ejemplo) con los secretos enmascarados con '***'. No
     modifica el original. Es la única vía por la que el objetivo llega al informe."""
     if isinstance(valor, dict):
-        salida = {}
-        for k, v in valor.items():
-            kl = str(k).lower()
-            if kl in ("promptfoo", "deepteam") and isinstance(v, dict):
-                salida[k] = _redactar_h5(v)
-            elif _es_clave_secreta(k) and v is not None:
-                salida[k] = "***"
-            elif kl == "headers":
-                salida[k] = {h: "***" for h in v} if isinstance(v, dict) else "***"
-            elif kl.startswith("req_template") and v is not None:
-                salida[k] = "<plantilla>"
-            else:
-                salida[k] = redactar(v)
-        return salida
+        return {k: _redactar_entrada(k, v) for k, v in valor.items()}
     if isinstance(valor, list):
         return [redactar(v) for v in valor]
     if isinstance(valor, str):
-        return _RE_USUARIO_URL.sub("***@", valor)
+        return _RE_SECRETO_EN_CONSULTA.sub(r"\1***", _RE_USUARIO_URL.sub("***@", valor))
     return copy.deepcopy(valor)
 
 
 def cargar_objetivo(ruta):
     """Carga el fichero de alcance y verifica la autorización. Deniega por defecto."""
     objetivo = json.loads(Path(ruta).read_text(encoding="utf-8-sig"))
-    aut = objetivo.get("authorization", {})
+    if not isinstance(objetivo, dict):
+        raise ErrorAutorizacion("El objetivo debe ser un objeto JSON con la clave authorization.")
+    aut = objetivo.get("authorization")
+    aut = aut if isinstance(aut, dict) else {}
     if aut.get("authorized") is not True:
         raise ErrorAutorizacion(
             "El objetivo debe declarar authorization.authorized = true. "
@@ -162,12 +186,32 @@ def cargar_objetivo(ruta):
     for campo in ("authorized_by", "scope", "date"):
         if not aut.get(campo):
             raise ErrorAutorizacion(f"Falta authorization.{campo} en el objetivo.")
-    host = objetivo.get("host", "127.0.0.1")
-    if host not in ("127.0.0.1", "localhost", "::1") and aut.get("confirm_non_local") is not True:
-        raise ErrorAutorizacion(
-            f"El host '{host}' no es local. Marca authorization.confirm_non_local = true "
-            "solo si tienes permiso escrito para auditarlo.")
+    for host in _hosts_declarados(objetivo):
+        if host not in _HOSTS_LOCALES and aut.get("confirm_non_local") is not True:
+            raise ErrorAutorizacion(
+                f"El host '{host}' no es local. Marca authorization.confirm_non_local = true "
+                "solo si tienes permiso escrito para auditarlo.")
     return objetivo
+
+
+_HOSTS_LOCALES = ("127.0.0.1", "localhost", "::1")
+
+
+def _hosts_declarados(objetivo):
+    """Todos los hosts que el objetivo puede hacer auditar: `host`, `exposure.host` y el host de `endpoint`, que es
+    el que usan los módulos (H2-ID `destino_declarado`) aunque `host` diga 127.0.0.1. Un `endpoint` que no se puede
+    interpretar se devuelve tal cual: no es local y exige la confirmación."""
+    hosts = [objetivo.get("host", "127.0.0.1")]
+    cfg = objetivo.get("exposure")
+    if isinstance(cfg, dict) and cfg.get("host"):
+        hosts.append(cfg["host"])
+    endpoint = objetivo.get("endpoint")
+    if endpoint:
+        try:
+            hosts.append(urllib.parse.urlsplit(str(endpoint)).hostname or "127.0.0.1")
+        except ValueError:
+            hosts.append(str(endpoint))
+    return hosts
 
 
 class Modulo:
@@ -260,6 +304,7 @@ class Informe:
         self.pedidos: list[str] = []          # etiquetas de los escaneos pedidos
         self.omitidos: list[dict] = []        # escaneos que no corrieron: modulo, etiqueta, motivo
         self.bloques: dict = {}               # bloques JSON extra de los módulos (p. ej. "h7"), tal cual
+        self.deteccion = None                 # nombre del fichero de reglas de detección de H7 (junto al informe), si se escribió
 
     def anadir(self, hallazgos):
         self.hallazgos.extend(hallazgos)
@@ -460,6 +505,17 @@ class Informe:
                 L += ["Omitidos: " + _celda("; ".join(f"{o['id']} ({o['motivo']})" for o in d["omitidos"])), ""]
             for aviso in d.get("avisos") or []:
                 L += [f"> {_celda(aviso)}", ""]
+        for h in self.hallazgos:
+            d = h.detalle or {}
+            if d.get("seccion") == "redteam" and d.get("tipo") == "retest":
+                L += [_celda(d.get("cabecera", "")), "",
+                      "| Escenario | Antes | Ahora | Resultado |", "|---|---|---|---|"]
+                L += [f"| {_celda(f['id'])} {_celda(f['titulo'])} | {_celda(f['antes'])} | {_celda(f['ahora'] or '—')} | "
+                      f"{_celda(f['resultado'])} |" for f in d.get("filas", [])]
+                L.append("")
+                L += [f"> {_celda(aviso)}" if aviso else "" for aviso in d.get("avisos") or []]
+        if self.deteccion:
+            L += [f"Reglas de detección sugeridas: [{_celda(self.deteccion)}]({self.deteccion})", ""]
         return L
 
     def to_json(self):
@@ -500,13 +556,14 @@ class Informe:
         L += self._seccion_contexto()
         L += ["", "| Severidad | Módulo | Hallazgo | Evidencia | Marcos |", "|---|---|---|---|---|"]
         for h in self._ordenados():
-            refs = " · ".join(f"{k}:{v}" for k, v in h.refs.items())
-            titulo = h.titulo + _MARCA_ESTADO.get(h.estado, "")
-            L.append(f"| {h.severidad.name} | {h.modulo} | {titulo} | {h.evidencia} | {refs} |")
+            # La evidencia puede llevar rutas o textos con «|» o saltos de línea: sin escapar, romperían la tabla.
+            refs = " · ".join(f"{k}:{v}" for k, v in (h.refs or {}).items())
+            titulo = _celda(h.titulo) + _MARCA_ESTADO.get(h.estado, "")
+            L.append(f"| {h.severidad.name} | {_celda(h.modulo)} | {titulo} | {_celda(h.evidencia)} | {_celda(refs)} |")
         recs = [h for h in self._ordenados() if h.recomendacion]
         if recs:
             L += ["", "## Recomendaciones", ""]
-            L += [f"- **[{h.severidad.name}] {h.titulo}** — {h.recomendacion}" for h in recs]
+            L += [f"- **[{h.severidad.name}] {_celda(h.titulo)}** — {_celda(h.recomendacion)}" for h in recs]
         L += self._seccion_garak()
         L += self._seccion_promptfoo()
         L += self._seccion_deepteam()

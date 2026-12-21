@@ -3,6 +3,57 @@
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
 y el proyecto se adhiere al [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.17.1] - 2026-12-21
+
+**Primera release.** Completa el H7 (fases H7b, H7c y H7d) y recoge la revisión general de todos los módulos antes de
+publicar.
+
+### Añadido
+- **H7b · consumo, SSRF y gramáticas:** CON-01 (`max_tokens` enorme con stream, cortado tras unos eventos), CON-02
+  (prompt mayor que el contexto, a partir de `/props` o `max_model_len`), CON-03 (parámetros caros con `max_tokens=1`),
+  CON-04 (ráfaga de slots + 2, con `max_concurrency` como tope duro), CON-05 (desconexión a mitad del stream y
+  liberación del slot), SSRF-01 (`image_url` hacia un escuchador propio en 127.0.0.1 que siempre se cierra; «sin
+  concluir» en WSL o si el servidor no está asociado a su proceso) y GRA-01 (regex patológica acotada, solo con
+  `allow_risky` y nunca contra una versión que H2-CVE da por afectada). La recuperación exige además que las peticiones
+  en curso vuelvan a 0 (`/slots`, `vllm:num_requests_running`). Presupuesto por defecto: 300 peticiones.
+- **H7c:** `--retest <informe.json>` repite solo los escenarios que fallaron y los compara como `corregido`, `sigue`,
+  `empeora` o `sin_concluir`; avisa y no compara si el informe es de otro servidor. `<prefijo>_deteccion.md` con reglas
+  de detección sugeridas (Prometheus, patrones de log, opciones de arranque), sin datos del equipo.
+- **H7d:** FUZ-01 con Schemathesis 4.35.1 (opcional; esquema filtrado por una lista de rutas permitidas, sin rutas
+  prohibidas, `max_tokens` fijo, clave solo por el entorno del subproceso) y CAR-01 con vegeta 12.13.0 (opcional; 2 r/s
+  × 30 s por defecto, tope de 10 r/s y 120 s). Objetivos de tipo aplicación o pasarela (`redteam.application`) con
+  APP-01 (límite del login) y APP-02 (429 en la consulta), correlación exacta por `X-Request-Id` y comprobación de la
+  cadena de hashes de la auditoría; credenciales de prueba solo por variables de entorno. `--check-tools` cubre 9
+  herramientas.
+- `mrrobotia --version`. `MANIFEST.in` y metadatos de paquete (clasificadores, URL del proyecto); la licencia y el aviso
+  de las sondas de Julius viajan en el paquete.
+- **Validado en real (12/12/2026):** contra llama.cpp b11583, CON-01..05, FUZ-01, CAR-01, el cortafuegos parando el
+  servidor a mitad y un ciclo de `--retest` de «sin trazabilidad» a `corregido`; contra vLLM 0.33.0 en CPU sin generar,
+  CON-02 y SSRF-01. Prueba completa con el paquete instalado: `-s all`, `-s all -a`, garak, promptfoo, DeepTeam, egress
+  y redteam. Sin validar en real: APP-01/02 contra una aplicación real, GRA-01, SSRF-01 con un modelo multimodal y todo
+  lo que genera en vLLM.
+
+### Corregido
+- **Tiempos límite en Windows:** al agotarse, `herramientas.ejecutar` y la consulta de versión matan el árbol de procesos
+  entero (un nieto que heredaba las tuberías convertía 2 s en 25); el reintento de versión usa un tope de 20 s.
+- **Autorización:** un `endpoint` o un `exposure.host` remotos exigen `confirm_non_local`, como `host`; un objetivo con
+  forma rara se deniega con un mensaje. H4 comprueba el destino real del generador de garak antes de atacar.
+- **Secretos:** se enmascaran también las claves con nombre de secreto (`hf_token`, `*_password`…), las de primer nivel
+  de `promptfoo` y `deepteam`, los parámetros `api_key`/`token`/`sig` de las URL, las credenciales de URL del entorno de
+  los procesos y lo que parece un secreto en los ejemplos de garak (`[secreto]`).
+- **Falsos «todo bien»:** Trivy daba «limpio» sin paquetes que cruzar (`H3-HOST-SIN-PAQUETES`); `sshd_config` se lee
+  como sshd (gana la primera aparición, `Include`, `Match`); una sonda de garak sin detector ya no cuenta como superada;
+  en H6, un `PULL`, una tabla de sockets recortada o una ventana activa sin observar impiden `VENTANA-LIMPIA`.
+- **Red:** Trivy ya no consulta versiones ni manda telemetría (`TRIVY_SKIP_VERSION_CHECK`, `TRIVY_DISABLE_TELEMETRY`).
+- **H5:** el juez del mismo servidor que el chatbot ya no se rechaza cuando el chatbot exige clave.
+- **H7:** `--retest` solo acepta números y booleanos de un informe (no puede inyectar cuerpos ni cabeceras); el `extra`
+  de un escenario no puede quitar el tope de tokens; Schemathesis sin métodos no declarados, sin redirecciones ni base de
+  casos (sus dos sondas propias no se pueden desactivar y están documentadas); la guardia de rutas vale también para
+  vegeta; `journalctl` y `docker logs` ya no se cuelgan ni fallan con UTF-8.
+- **Robustez:** M2, M3, H2 y la CLI ya no se caen con manifiestos, configuraciones u objetivos mal formados; el informe
+  Markdown escapa las celdas; `-l -t` y `--check-tools -t` leen objetivos con BOM.
+- Documentación: guías y README coherentes en las dos lenguas, títulos de instalación en español, JSON de ejemplo válido.
+
 ## [0.17.0] - 2026-12-03
 
 ### Añadido: H7 `Mr_Robot` — simulación de ataques (fase H7a)

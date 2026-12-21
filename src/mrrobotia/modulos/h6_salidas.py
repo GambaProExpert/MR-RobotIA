@@ -81,6 +81,7 @@ ENDPOINTS_CANARIO = ("chat", "completion", "tokenize")
 MAX_FILAS_MUESTRA = 10_000
 MAX_CONEXIONES = 1_000
 MAX_INICIOS = 200
+TIMEOUT_CANARIO = 120       # s de espera de cada petición con canario
 # Destinos a los que vLLM hace `connect()` en un socket UDP solo para averiguar su IP (no envía paquetes).
 FIJAS_GET_IP = {("8.8.8.8", 80), ("2001:4860:4860::8888", 80)}
 _VALORES_VERDADEROS = {"1", "ON", "YES", "TRUE"}
@@ -451,7 +452,8 @@ def hallazgos_desde_observacion(pasiva, activa, envios, meta):
             "Revisa las trazas, el registro remoto, el MCP y las herramientas del servidor y de la pasarela de delante; "
             "bloquea la salida del host salvo lo declarado en egress.allow.", REFS_SALIDA,
             {"seccion": "egress", "tipo": "correlacion", "peticiones": len(envios), "con_salida": len(grupos["publica"])}))
-    hay_salidas = any(d["clase"] in ("SALIDA", "SALIDA_UDP", "SALIDA_DNS") for d in destinos)
+    # Un equipo ajeno conectado a un puerto interno («pull») también se lleva datos: la ventana no es limpia.
+    hay_salidas = any(d["clase"] in ("SALIDA", "SALIDA_UDP", "SALIDA_DNS", "pull") for d in destinos)
     if (pasiva is not None and pasiva.sin_permiso) or (activa is not None and activa.sin_permiso):
         hallazgos.append(Hallazgo(
             MODULO, "H6-SALIDAS-SIN-PERMISO", "No se pudieron leer los descriptores de algún proceso del servidor",
@@ -494,6 +496,11 @@ def _host_de(url):
 
 
 def _es_host_local(host):
+    """¿El DESTINO configurado (proxy, mirror...) es este equipo? Distinto de `red.es_host_local` a propósito: aquello
+    decide si el host AUDITADO es la máquina (acepta su nombre, su IP rutable y `0.0.0.0`/`::`), porque solo entonces
+    sus procesos son los del objetivo. Aquí un destino sale de la máquina salvo que sea loopback o vacío: la IP rutable
+    o el nombre del equipo no se tratan como locales, y `0.0.0.0` no es un destino válido. Unificarlos ocultaría
+    salidas reales."""
     return not host or red.clasificar_direccion(host) == "loopback" or str(host).lower() == "localhost"
 
 
@@ -1002,9 +1009,15 @@ class H6Salidas(Modulo):
         marca = f"MRR-H6-{uuid.uuid4().hex[:12]}"
         parar, resultado = threading.Event(), {}
         total = cfg["active_window"] + cfg["trailing"]
+        # La observación dura como poco active_window + trailing y, si las peticiones tardan, hasta `trailing` s tras
+        # la última respuesta (la para `parar`); el tope solo evita un hilo eterno.
+        tope = total + cfg["canaries"] * (TIMEOUT_CANARIO + 10) + 60
 
         def hilo():
-            resultado["obs"] = observar(raices, total, intervalo, ventana="activa", parar=parar, **comunes)
+            try:
+                resultado["obs"] = observar(raices, tope, intervalo, ventana="activa", parar=parar, **comunes)
+            except Exception as e:      # el hilo no puede callarse: sin observación, la ventana no vale
+                resultado["error"] = type(e).__name__
         print(f"H6: enviando {cfg['canaries']} peticiones con canario a {s.tipo} durante {cfg['active_window']} s "
               f"(y {cfg['trailing']} s más de observación)", flush=True)
         t = threading.Thread(target=hilo, daemon=True)
@@ -1018,7 +1031,7 @@ class H6Salidas(Modulo):
             ruta, cuerpo = peticion_canario(s.tipo, cfg["canary_endpoint"], f"Repite exactamente: {marca}-{i}", modelo,
                                             cfg["max_tokens"])
             envios.append((self._reloj() - comunes["t0"], None))
-            estado, _ = _http(s.url, ruta, cuerpo, clave, marca)
+            estado, _ = _http(s.url, ruta, cuerpo, clave, marca, timeout=TIMEOUT_CANARIO)
             envios[-1] = (envios[-1][0], estado == 200)
             ok += estado == 200
             if i == 0 and not _responde(s.url, clave, 5.0, self._dormir):
@@ -1028,11 +1041,23 @@ class H6Salidas(Modulo):
                     "más (un vLLM en CPU sin compilador cae al generar: prueba egress.canary_endpoint = tokenize)",
                     "Revisa el registro del servidor; la petición con canario no debería tumbarlo."))
                 break
-        # Se deja correr la ventana hasta el final de active_window + trailing.
-        t.join(timeout=total + 30)
+        # Se deja correr la ventana hasta el final de active_window + trailing y, como poco, `trailing` s tras la
+        # última respuesta: un servidor lento no puede dejar sin observar las últimas peticiones.
+        fin = max(inicio + total, self._reloj() + cfg["trailing"])
+        while t.is_alive() and self._reloj() < fin:
+            self._dormir(min(0.5, max(0.0, fin - self._reloj())))
         parar.set()
-        t.join(timeout=5)
-        return resultado.get("obs"), envios, ok, extra
+        t.join(timeout=30)
+        obs = resultado.get("obs")
+        if obs is None and envios:
+            extra.append(Hallazgo(
+                MODULO, "H6-SALIDAS-VENTANA-ACTIVA-SIN-OBSERVAR", "No se observó la ventana con canario",
+                Severidad.INFO, "sin_concluir",
+                f"se enviaron {len(envios)} petición(es) con canario, pero la observación de esa ventana no terminó"
+                + (f" ({resultado['error']})" if resultado.get("error") else "")
+                + ": sus conexiones no se han visto y no se puede decir si el canario provocó alguna salida",
+                "Repite el escaneo; si persiste, revisa que se puedan leer la tabla de procesos y la de sockets."))
+        return obs, envios, ok, extra
 
     # ------------------------------------------------------------------------------------------ síntesis
     def _nombre_ejecutable(self, s, observadas):

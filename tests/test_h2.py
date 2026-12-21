@@ -900,10 +900,18 @@ def test_rotulo_y_url_de_un_servidor():
     assert rotular([h], ServidorDetectado("llama.cpp", "h", 8))[0].evidencia == "llama.cpp en h:8: dato"
 
 
-def test_objetivo_malformado_no_llega_al_llamador():
+def test_objetivo_malformado_no_llega_al_llamador(monkeypatch):
+    """Un fallo inesperado se queda en un H2-ERROR por servidor; un `exposure` que no es un objeto ya no lo provoca
+    (se ignora, como en `destino_declarado`): ver test_exposure_que_no_es_un_objeto_no_tumba_el_modulo."""
     m = H2Exposicion()
     m.contexto = Contexto("linux", servidores=[servidor()])
-    assert "H2-ERROR" in ids(m.ejecutar({"exposure": ["no es un objeto"]}))
+
+    def revienta(*a, **k):
+        raise RuntimeError("dato privado")
+
+    monkeypatch.setattr(h2, "_hallazgo_owner", revienta)
+    hallazgos = m.ejecutar({"exposure": ["no es un objeto"]})
+    assert "H2-ERROR" in ids(hallazgos) and "dato privado" not in " ".join(h.evidencia for h in hallazgos)
 
 
 def test_build_desconocida_no_se_titula_detectada():
@@ -949,3 +957,11 @@ def test_id_aclara_que_el_pid_de_un_servidor_solo_por_red_es_el_del_puerto():
     por_proceso = h2id._hallazgo_servidor(servidor(pid=77, fuentes=["proceso", "http"]))
     assert "pid 77" in por_proceso.evidencia and "escucha en el puerto" not in por_proceso.evidencia
     assert "pid" not in h2id._hallazgo_servidor(servidor()).evidencia
+
+
+@pytest.mark.parametrize("exposure", ["texto", ["port", 8080], 5])
+def test_exposure_que_no_es_un_objeto_no_tumba_el_modulo(aislado, exposure):
+    """`destino_declarado` ya ignoraba un `exposure` que no es un objeto; H2 lo leía con `.get` y el módulo entero
+    acababa en H2-ERROR."""
+    hallazgos = auditar(objetivo(exposure=exposure), servidor(puerto=None), activos=False)
+    assert "H2-ERROR" not in ids(hallazgos) and "H2-BIND" in ids(hallazgos)

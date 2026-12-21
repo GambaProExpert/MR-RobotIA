@@ -1,0 +1,6 @@
+# sdist: código, licencias y documentación; sin las pruebas (sus fixtures no viajan en el sdist).
+include LICENSE README.md README.es.md CHANGELOG.md
+recursive-include docs *.md *.png
+recursive-include ejemplos *.json
+prune tests
+global-exclude __pycache__ *.py[cod]

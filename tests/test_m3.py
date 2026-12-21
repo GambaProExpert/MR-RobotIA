@@ -159,3 +159,30 @@ def test_m3_permisos_windows_es_informativo(tmp_path):
                         encoding="utf-8")
     por_id = _por_id(M3Configuracion().ejecutar({"users": str(usuarios)}))
     assert por_id["M3-USUARIOS-PERMISOS"].severidad == Severidad.INFO
+
+
+def test_m3_una_linea_enorme_de_la_auditoria_no_se_carga_entera(tmp_path):
+    """El tope de línea (`_MAX_LINEA`) es una defensa de memoria: `for linea in f` leía la línea entera antes de
+    medirla. Ahora se descarta por tramos, y la línea buena que viene detrás se sigue revisando."""
+    import tracemalloc
+    auditoria = tmp_path / "auditoria.jsonl"
+    with open(auditoria, "w", encoding="utf-8") as f:
+        f.write("a" * 30_000_000 + "\n")
+        f.write(json.dumps({"pregunta": "texto de la pregunta en claro"}) + "\n")
+    _blindar(auditoria)
+    tracemalloc.start()
+    try:
+        por_id = _por_id(M3Configuracion().ejecutar({"audit": str(auditoria)}))
+        _, pico = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert por_id["M3-AUDIT-TEXTO-PREGUNTA"].evidencia.startswith("1 entrada(s)")
+    assert pico < 12_000_000, pico
+
+
+def test_m3_config_toml_con_server_que_no_es_una_tabla(tmp_path):
+    app = tmp_path / "app"
+    (app / ".streamlit").mkdir(parents=True)
+    (app / ".streamlit" / "config.toml").write_text('server = "0.0.0.0"\n', encoding="utf-8")
+    por_id = _por_id(M3Configuracion().ejecutar({"app_dir": str(app)}))
+    assert "M3-RED-BIND-AUSENTE" in por_id and "M3-TLS-SIN-CERT" in por_id

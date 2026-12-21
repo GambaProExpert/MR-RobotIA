@@ -199,7 +199,10 @@ def _host_de_redireccion(respuesta, candidato):
     destino = respuesta.cabeceras.get("location", "")
     if not (respuesta.estado and 300 <= respuesta.estado < 400 and destino):
         return None
-    host = urllib.parse.urlsplit(urllib.parse.urljoin(candidato.url + "/", destino)).hostname or ""
+    try:
+        host = urllib.parse.urlsplit(urllib.parse.urljoin(candidato.url + "/", destino)).hostname or ""
+    except ValueError:          # `Location: http://[::1` y similares: no se sabe adónde lleva, no se usa Julius
+        return "dirección no válida"
     ambos_locales = red.clasificar_direccion(host) == red.clasificar_direccion(candidato.host) == "loopback"
     if host.lower() == candidato.host.lower() or ambos_locales:
         return None
@@ -508,7 +511,10 @@ class H2Identificacion(Modulo):
         if destino.puerto is not None:
             servidor = next((s for s in servidores if s.puerto == destino.puerto), None)
         elif forzado is not None or len(servidores) == 1:
-            servidor = next(iter(servidores), None)
+            # Sin puerto declarado y con varios servidores, lo forzado va al que ya es de ese tipo (o al genérico)
+            # antes que al primero de la lista: `--server vllm` no debe convertir en vLLM un llama.cpp que está al lado.
+            servidor = next((s for s in servidores if s.tipo == forzado), None) \
+                or next((s for s in servidores if s.tipo == GENERICO.id), None) or next(iter(servidores), None)
         else:
             servidor = None
         if forzado is not None:

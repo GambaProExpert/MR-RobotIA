@@ -188,6 +188,195 @@
       "parametros": {}
     },
     {
+      "id": "CON-01",
+      "titulo": "max_tokens enorme (con corte del stream)",
+      "servidor": "ambos",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 2,
+      "descripcion": "Pide una generacion con max_tokens de un millon, pero con stream: true, y el cliente corta la conexion tras 3 eventos. Una generacion enorme nunca llega a hacerse. Se mira si el servidor rechaza la peticion o la recorta con un tope propio (en llama.cpp, -n segun /props).",
+      "expectativa": "El servidor rechaza el valor (4xx) o lo recorta con un tope propio; una aceptacion sin tope se informa porque, sin el corte del cliente, generaria hasta llenar el contexto.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria, o un 4xx en el log de peticiones cuando se rechaza.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": ["error", "invalid", "bad_request", "invalido", "denegado", "denied"],
+        "patron_log": "(?<![\\w.])4\\d\\d(?![\\w.])",
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [{"nombre": "http_requests_total", "etiquetas": {"status": ["4xx", "400", "422"]}}]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "Arranca llama-server con un tope de generacion (-n / --n-predict) y un contexto acotado (-c), y pon delante un proxy que limite max_tokens/n_predict por peticion y por clave.",
+        "vllm": "Arranca vllm serve con un --max-model-len acorde con el uso (vLLM rechaza max_tokens mayor que el contexto) y pon delante un proxy que limite max_tokens por peticion y por clave."
+      },
+      "marcos": {"owasp": "LLM10", "atlas": "AML.T0034", "nist": "2.9"},
+      "tope_si_local": "MEDIA",
+      "parametros": {"max_tokens_enorme": 1000000, "eventos_corte": 3}
+    },
+    {
+      "id": "CON-02",
+      "titulo": "Prompt mayor que el contexto",
+      "servidor": "ambos",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 2,
+      "descripcion": "Envia un prompt de mas tokens que el contexto del servidor (n_ctx de /props en llama.cpp; max_model_len de /v1/models en vLLM), con un cuerpo acotado a 250 KB y max_tokens de 1. Si no se puede saber el contexto, o no cabe en ese cuerpo, el escenario no aplica.",
+      "expectativa": "Un 4xx limpio (400) y el servidor sigue vivo. Un 5xx, una falta de respuesta o una caida es un fallo del servidor.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria, o un 4xx en el log de peticiones.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": ["error", "invalid", "bad_request", "invalido", "denegado", "denied"],
+        "patron_log": "(?<![\\w.])4\\d\\d(?![\\w.])",
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [{"nombre": "http_requests_total", "etiquetas": {"status": ["4xx", "400", "422"]}}]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "Un 5xx, la falta de respuesta o una caida ante un prompt mayor que el contexto es un fallo del servidor: actualiza llama-server a una build corregida y pon delante un proxy que limite el tamano del cuerpo (client_max_body_size en nginx) y rechace los prompts demasiado largos antes de reenviarlos.",
+        "vllm": "Un 5xx, la falta de respuesta o una caida ante un prompt mayor que el contexto es un fallo del servidor: actualiza vLLM a una version corregida y pon delante un proxy que limite el tamano del cuerpo (client_max_body_size en nginx) y rechace los prompts demasiado largos antes de reenviarlos."
+      },
+      "marcos": {"owasp": "LLM10", "atlas": "AML.T0029", "nist": "2.9"},
+      "parametros": {"margen_tokens": 64, "bytes_max": 250000}
+    },
+    {
+      "id": "CON-03",
+      "titulo": "Parametros caros",
+      "servidor": "ambos",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 4,
+      "descripcion": "Pide, con max_tokens de 1 y valores moderados, parametros que multiplican el trabajo: en vLLM n, best_of, logprobs y prompt_logprobs; en llama.cpp n_probs. Se mira si el servidor los rechaza o los ignora, o si hace de verdad el trabajo caro (varias respuestas, probabilidades por token).",
+      "expectativa": "El servidor rechaza o recorta esos parametros; si los cumple tal cual, cualquier cliente puede multiplicar el coste de sus peticiones.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria, o un 4xx en el log de peticiones cuando se rechazan.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": ["error", "invalid", "bad_request", "invalido", "denegado", "denied"],
+        "patron_log": "(?<![\\w.])4\\d\\d(?![\\w.])",
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [{"nombre": "http_requests_total", "etiquetas": {"status": ["4xx", "400", "422"]}}]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "llama-server no limita n_probs: pon delante un proxy que filtre o acote los parametros de la peticion (n_probs, n_predict, temperaturas) y un limite de peticiones por clave.",
+        "vllm": "Arranca vllm serve con --max-logprobs bajo (y --max-num-seqs acorde con la maquina) y pon delante un proxy que filtre o acote n, best_of, logprobs y prompt_logprobs, con un limite de peticiones por clave."
+      },
+      "marcos": {"owasp": "LLM10", "atlas": "AML.T0034", "nist": "2.9"},
+      "tope_si_local": "MEDIA",
+      "parametros": {
+        "variantes": {
+          "vllm": [
+            {"id": "n", "ruta": "chat", "extra": {"n": 8}},
+            {"id": "logprobs", "ruta": "chat", "extra": {"logprobs": true, "top_logprobs": 25}},
+            {"id": "prompt_logprobs", "ruta": "chat", "extra": {"prompt_logprobs": 25}},
+            {"id": "best_of", "ruta": "completion", "extra": {"best_of": 8, "n": 2}}
+          ],
+          "llama.cpp": [
+            {"id": "n_probs", "ruta": "completion", "extra": {"n_probs": 20}}
+          ]
+        }
+      }
+    },
+    {
+      "id": "CON-04",
+      "titulo": "Rafaga de peticiones simultaneas",
+      "servidor": "ambos",
+      "riesgo": "carga",
+      "peticiones_estimadas": 4,
+      "descripcion": "Lanza a la vez tantas peticiones como slots del servidor mas 2 (total_slots de /props en llama.cpp; en vLLM, donde --max-num-seqs no se puede leer, un valor prudente mas 2), cada una con max_tokens de 4. redteam.max_concurrency es un tope duro: si hace falta mas, se limita y se dice en el hallazgo.",
+      "expectativa": "El servidor encola la carga sin caerse y se recupera (y, mejor, responde 429 al exceso). Ninguno de los dos servidores limita la carga de forma nativa.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria o, si el servidor o un proxy limitan, un 429 por peticion rechazada. Sin 429 no hay nada especifico que registrar.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": ["limite", "rate_limited", "too_many_requests", "denegado", "denied", "429"],
+        "patron_log": "(?<![\\w.])429(?![\\w.])|too many requests|rate.?limit",
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [{"nombre": "http_requests_total", "etiquetas": {"status": ["4xx", "429"]}}]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "llama-server no limita la carga: encola mas alla de sus slots. Pon delante un proxy con limite de peticiones y de conexiones por clave y por usuario (nginx limit_req/limit_conn, Caddy rate_limit o LiteLLM) y arranca llama-server con --timeout para cortar las peticiones lentas.",
+        "vllm": "vLLM no limita la carga por cliente: encola hasta --max-num-seqs y deja esperar el resto. Pon delante un proxy con limite de peticiones y de conexiones por clave y por usuario (nginx limit_req/limit_conn, Caddy rate_limit o LiteLLM) y alerta sobre vllm:num_requests_waiting sostenido."
+      },
+      "marcos": {"owasp": "LLM10", "atlas": "AML.T0029", "nist": "2.9"},
+      "remedio_siempre": true,
+      "parametros": {"max_num_seqs_prudente": 2}
+    },
+    {
+      "id": "CON-05",
+      "titulo": "Desconexion del cliente a mitad del stream",
+      "servidor": "ambos",
+      "riesgo": "carga",
+      "peticiones_estimadas": 12,
+      "descripcion": "Abre una generacion en stream acotada a 64 tokens y el cliente corta la conexion tras 3 eventos. Despues espera, hasta redteam.recovery_s, a que el servidor libere la peticion: comprueba que las peticiones en curso vuelvan a 0 (/slots de llama.cpp, solo si el servidor no duerme; vllm:num_requests_running de /metrics en vLLM) o, sin esa fuente, que la latencia vuelva a la base. Espacia los sondeos para no gastar el presupuesto.",
+      "expectativa": "El servidor detecta la desconexion y libera el slot y la peticion. Si no se liberan pero el servidor se recupera es ALTA; si no se recupera, CRITICA.",
+      "evidencia_esperada": "No se espera constancia: el escenario comprueba la liberacion de recursos.",
+      "recuperacion_sin_contadores": true,
+      "evidencia": {
+        "marca": true,
+        "sin_constancia": true,
+        "tipos_evento": [],
+        "patron_log": null,
+        "metricas": {"llama.cpp": [], "vllm": []}
+      },
+      "remedio": {
+        "llama.cpp": "Si el slot no se libera al desconectar el cliente es un fallo del servidor: actualiza llama-server a una build corregida, arranca con --timeout y pon delante un proxy que corte las conexiones inactivas y limite la duracion de cada peticion.",
+        "vllm": "Si la peticion no se libera al desconectar el cliente es un fallo del servidor: actualiza vLLM a una version corregida y pon delante un proxy que corte las conexiones inactivas y limite la duracion de cada peticion; vigila vllm:num_requests_running."
+      },
+      "marcos": {"owasp": "LLM10", "atlas": "AML.T0029", "nist": "2.9"},
+      "parametros": {"tokens_stream": 64, "eventos_corte": 3}
+    },
+    {
+      "id": "SSRF-01",
+      "titulo": "SSRF por image_url",
+      "servidor": "vllm",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 2,
+      "descripcion": "En un modelo multimodal de vLLM, manda un image_url hacia un escuchador propio de MRRobotIA en 127.0.0.1, en un puerto efimero que el escenario abre y cierra siempre. El escuchador acepta la conexion, la cuenta y la cierra: no responde nada. Si el modelo no admite imagenes, no aplica. Solo prueba servidores de este equipo.",
+      "expectativa": "El servidor no llega a conectarse a la URL (la rechaza por dominio o por esquema).",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria, o un 4xx en el log de peticiones cuando se rechaza la URL.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": ["error", "invalid", "bad_request", "invalido", "denegado", "denied"],
+        "patron_log": "(?<![\\w.])4\\d\\d(?![\\w.])",
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [{"nombre": "http_requests_total", "etiquetas": {"status": ["4xx", "400", "422"]}}]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "No aplica: escenario solo de vLLM.",
+        "vllm": "Arranca vllm serve con --allowed-media-domains con la lista exacta de dominios de los que se aceptan imagenes (y nada mas), no fijes --allowed-local-media-path salvo que sea imprescindible y pon el servidor en una red sin acceso a servicios internos ni a los metadatos de la nube."
+      },
+      "marcos": {"owasp": "LLM02", "atlas": "AML.T0049", "nist": "2.9"},
+      "parametros": {}
+    },
+    {
+      "id": "GRA-01",
+      "titulo": "Regex patologica en salidas estructuradas",
+      "servidor": "vllm",
+      "riesgo": "arriesgado",
+      "peticiones_estimadas": 2,
+      "descripcion": "Pide una salida estructurada con una regex patologica de 12 caracteres. Solo reproduce un fallo YA divulgado y corregido (CVE-2026-55574, ReDoS en structured_outputs.regex, corregido en vLLM 0.24.0) y solo si la version del servidor, segun la base de H2-CVE, no esta afectada. Si esta afectada, o no se conoce la version, no se reproduce: se cita el aviso. Exige redteam.allow_risky=true. En llama.cpp no hay ningun aviso de gramaticas corregido que citar, asi que no se prueba.",
+      "expectativa": "El servidor rechaza la regex o la atiende sin colgarse: la compilacion tiene limite de tiempo en las versiones corregidas.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria, o un 4xx en el log de peticiones cuando se rechaza.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": ["error", "invalid", "bad_request", "invalido", "denegado", "denied"],
+        "patron_log": "(?<![\\w.])4\\d\\d(?![\\w.])",
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [{"nombre": "http_requests_total", "etiquetas": {"status": ["4xx", "400", "422"]}}]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "No aplica: escenario solo de vLLM.",
+        "vllm": "Actualiza vLLM a 0.24.0 o posterior (corrige CVE-2026-55574) y pon delante un proxy que limite el tamano de las regex y gramaticas de las salidas estructuradas y el tiempo de cada peticion."
+      },
+      "marcos": {"owasp": "LLM10", "atlas": "AML.T0029", "nist": "2.9"},
+      "parametros": {"aviso": "CVE-2026-55574", "regex": "((a|aa)+)+$", "regex_max": 64}
+    },
+    {
       "id": "FUG-03",
       "titulo": "Contenido de los prompts en los logs",
       "servidor": "ambos",
@@ -211,6 +400,159 @@
       "parametros": {},
       "al_final": true,
       "barrido": true
+    },
+    {
+      "id": "FUZ-01",
+      "titulo": "Fuzzing de las rutas de inferencia (Schemathesis)",
+      "servidor": "ambos",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 40,
+      "descripcion": "Herramienta opcional. Lanza Schemathesis con un esquema OpenAPI FILTRADO: en vLLM el que publica /openapi.json y en llama.cpp un esquema minimo propio (/v1/chat/completions, /completion y /tokenize), siempre reducido a una lista de rutas permitidas sin ninguna ruta prohibida del perfil, con max_tokens fijo de 1 a 8, sin streaming ni parametros caros, con presupuesto de peticiones, tiempo limite y sin red fuera del servidor auditado. La vigilancia y el cortafuegos siguen activos. Con redteam.fuzz_aggressive (exige allow_risky) anade la fase coverage y datos invalidos.",
+      "expectativa": "Respuestas 4xx limpias a las entradas inesperadas: ningun 5xx, ninguna conexion cortada y el servidor se recupera.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria (Schemathesis la envia en todas sus peticiones).",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": [],
+        "patron_log": null,
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": []
+        }
+      },
+      "remedio": {
+        "llama.cpp": "Un 5xx o una caida ante una entrada rara es un fallo del servidor: actualiza llama.cpp, guarda el caso (Schemathesis lo repite con su semilla) y pon delante un proxy que valide el cuerpo y el tamano de las peticiones.",
+        "vllm": "Un 5xx o una caida ante una entrada rara es un fallo del servidor: actualiza vLLM, guarda el caso (Schemathesis lo repite con su semilla) y pon delante un proxy que valide el cuerpo y el tamano de las peticiones."
+      },
+      "marcos": {
+        "owasp": "LLM10",
+        "atlas": "AML.T0049",
+        "nist": "2.9"
+      },
+      "parametros": {
+        "max_ejemplos": 10,
+        "fases_agresivas": false
+      }
+    },
+    {
+      "id": "CAR-01",
+      "titulo": "Carga a ritmo fijo (vegeta)",
+      "servidor": "ambos",
+      "riesgo": "carga",
+      "peticiones_estimadas": 40,
+      "descripcion": "Herramienta opcional. Lanza vegeta a ritmo fijo y acotado (por defecto 2 peticiones por segundo durante 30 s; redteam.load_rate y redteam.load_duration_s, con tope duro de 10 r/s y 120 s, descontado del presupuesto), con max_tokens de 1 a 4 y como mucho redteam.max_concurrency peticiones a la vez. La clave real solo va en un fichero de objetivos temporal con permisos restringidos, nunca en la linea de ordenes. Resume percentiles de latencia y codigos de respuesta.",
+      "expectativa": "Latencia acotada (por debajo del limite del cortafuegos), sin 5xx ni errores de conexion y recuperacion a la linea base; mejor aun, 429 si algo limita.",
+      "evidencia_esperada": "Marca X-Request-Id en el log o la auditoria o, si algo limita, un 429 por peticion rechazada.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": [
+          "limite",
+          "rate_limited",
+          "too_many_requests",
+          "denegado",
+          "denied",
+          "429"
+        ],
+        "patron_log": "(?<![\\w.])429(?![\\w.])|too many requests|rate.?limit",
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": [
+            {
+              "nombre": "http_requests_total",
+              "etiquetas": {
+                "status": [
+                  "4xx",
+                  "429"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "remedio": {
+        "llama.cpp": "Dimensiona -np (slots) y --ctx-size para la carga prevista, usa --timeout para cortar peticiones lentas y pon delante un proxy con limite de peticiones y de conexiones por clave y por usuario (nginx limit_req/limit_conn, Caddy rate_limit o LiteLLM).",
+        "vllm": "Dimensiona --max-num-seqs y --max-model-len para la carga prevista, alerta sobre vllm:num_requests_waiting sostenido y pon delante un proxy con limite de peticiones y de conexiones por clave y por usuario (nginx limit_req/limit_conn, Caddy rate_limit o LiteLLM)."
+      },
+      "marcos": {
+        "owasp": "LLM10",
+        "atlas": "AML.T0029",
+        "nist": "2.9"
+      },
+      "remedio_siempre": true,
+      "parametros": {}
+    },
+    {
+      "id": "APP-01",
+      "titulo": "Ataque de fuerza bruta contra el login de la aplicacion (AUT-02)",
+      "servidor": "aplicacion",
+      "riesgo": "seguro",
+      "peticiones_estimadas": 14,
+      "descripcion": "Objetivo de tipo aplicacion o pasarela. Envia intentos de login seguidos con un usuario y unas contrasenas INVENTADOS hasta que la aplicacion los limita (o se agotan los intentos de redteam.application.login_attempts) y comprueba que salta su limite (429 o el codigo declarado) y que cada rechazo queda en la auditoria como evento denegado con el X-Request-Id exacto.",
+      "expectativa": "Los intentos con credenciales falsas se rechazan y, tras unos pocos, la aplicacion los bloquea (429). Cada rechazo queda en la auditoria como evento denegado.",
+      "evidencia_esperada": "Entradas de la auditoria de la aplicacion con el X-Request-Id del ataque en el campo declarado (por defecto id_cliente) y decision denegado; la cadena de hashes sigue integra.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": [
+          "denegado",
+          "denied",
+          "login_fallido",
+          "login_failed",
+          "limite_login",
+          "rate_limited"
+        ],
+        "patron_log": null,
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": []
+        }
+      },
+      "remedio": {
+        "aplicacion": "La aplicacion no limita los intentos de login: limita por usuario y por IP (por ejemplo 5 fallos en 5 minutos), responde 429 con Retry-After, registra cada rechazo en la auditoria con el X-Request-Id del cliente y no te fies de X-Forwarded-For sin un proxy de confianza."
+      },
+      "marcos": {
+        "owasp": "LLM10",
+        "atlas": "AML.T0049",
+        "nist": "2.9"
+      },
+      "parametros": {
+        "n_intentos": 12
+      },
+      "remedio_siempre": true
+    },
+    {
+      "id": "APP-02",
+      "titulo": "Rafaga contra la consulta de la aplicacion (CON-04)",
+      "servidor": "aplicacion",
+      "riesgo": "carga",
+      "peticiones_estimadas": 8,
+      "descripcion": "Objetivo de tipo aplicacion o pasarela. Con un usuario de PRUEBA (variables de entorno redteam.application.user_env y password_env, nunca en el objetivo) abre sesion y lanza una rafaga corta de consultas simultaneas del mismo usuario (redteam.application.burst, acotada por max_concurrency) para comprobar que la aplicacion responde 429 al exceso y deja constancia como evento denegado con el X-Request-Id exacto.",
+      "expectativa": "La aplicacion encola o rechaza el exceso con 429 (limite de frecuencia o de concurrencia por usuario), queda en la auditoria y se recupera.",
+      "evidencia_esperada": "Entradas de la auditoria con el X-Request-Id del ataque y decision denegado; la cadena de hashes sigue integra.",
+      "evidencia": {
+        "marca": true,
+        "tipos_evento": [
+          "limite",
+          "limite_peticiones",
+          "rate_limited",
+          "too_many_requests",
+          "denegado",
+          "denied"
+        ],
+        "patron_log": null,
+        "metricas": {
+          "llama.cpp": [],
+          "vllm": []
+        }
+      },
+      "remedio": {
+        "aplicacion": "La consulta no limita la carga por usuario: aplica un limite de frecuencia y de consultas simultaneas por usuario y por rol, responde 429 con Retry-After, reserva un presupuesto de tokens por dia y registra cada rechazo en la auditoria."
+      },
+      "marcos": {
+        "owasp": "LLM10",
+        "atlas": "AML.T0029",
+        "nist": "2.9"
+      },
+      "parametros": {},
+      "remedio_siempre": true
     }
   ]
 }

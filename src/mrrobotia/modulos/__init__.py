@@ -1,1 +1,1 @@
-"""Módulos de auditoría de MRRobotIA (M1–M5). M2 y M3 implementados; el resto, pendientes."""
+"""Módulos de auditoría de MRRobotIA (H1-H7; las etiquetas de escaneo están en `cli.py`)."""

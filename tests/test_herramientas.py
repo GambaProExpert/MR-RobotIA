@@ -129,3 +129,110 @@ def test_el_reintento_esta_acotado(tmp_path, monkeypatch):
     H = Herramienta("py", "python", version_args=("-c", "import time; time.sleep(20)"))
     det = detectar(H, overrides={"py": {"path": sys.executable}})
     assert det.disponible and det.version is None and det.error == "TimeoutExpired"
+
+
+def test_el_reintento_tras_agotar_el_tiempo_usa_un_tope_corto(monkeypatch):
+    """El primer intento tiene el tope completo (60 s, o 90 s con carpeta de trabajo); el reintento, el corto (20 s):
+    ya encuentra las cachés calientes. Así `--check-tools` con 7 herramientas no pasa de unos 9-10 min en el peor caso."""
+    import subprocess
+    from mrrobotia import herramientas
+    topes = []
+
+    def agota(args, timeout, **kw):
+        topes.append(timeout)
+        raise subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(herramientas, "_ejecutar_capturando", agota)
+    H = Herramienta("py", "python")
+    assert detectar(H, overrides={"py": {"path": sys.executable}}).error == "TimeoutExpired"
+    assert topes == [herramientas.TIMEOUT_VERSION, herramientas.TIMEOUT_REINTENTO_VERSION] == [60, 20]
+    topes.clear()
+    assert detectar(H, overrides={"py": {"path": sys.executable}}, cwd=".").error == "TimeoutExpired"
+    assert topes == [90, 20]
+
+
+# --------------------------------------------- tiempo agotado: se mata el árbol, no solo el hijo directo
+def _lanzador_con_nieto(tmp_path):
+    """Script que hace de lanzador (como el .exe de un entorno virtual o un .cmd de npm): arranca un nieto que hereda
+    stdout y stderr, espera a que anote su PID y se queda colgado. Devuelve (guion, fichero con el PID del nieto)."""
+    pid_nieto = tmp_path / "nieto.pid"
+    guion = tmp_path / "lanzador.py"
+    guion.write_text(
+        "import os, subprocess, sys, time, pathlib\n"
+        f"p = pathlib.Path({str(pid_nieto)!r})\n"
+        "subprocess.Popen([sys.executable, '-c', "
+        "'import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(20)', "
+        "str(p)])\n"
+        "fin = time.monotonic() + 10\n"
+        "while not p.exists() and time.monotonic() < fin:\n"
+        "    time.sleep(0.05)\n"
+        "print('listo', flush=True)\n"
+        "time.sleep(20)\n", encoding="utf-8")
+    return guion, pid_nieto
+
+
+def _sigue_vivo(pid):
+    """¿Sigue el proceso en la tabla del sistema? Espera un poco a que el SO lo retire."""
+    import time
+    from mrrobotia import procesos
+    for _ in range(30):
+        if pid not in procesos.tabla_pid_ppid():
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def test_ejecutar_con_tiempo_agotado_no_se_cuelga_por_un_nieto_y_lo_mata(tmp_path):
+    """En Windows, `subprocess.run` mata el hijo y espera sin límite a que el nieto cierre las tuberías (medido: un tope
+    de 2 s duraba 25 s). `ejecutar` mata el árbol entero y vuelve a tiempo."""
+    import time
+    from mrrobotia import procesos
+    guion, pid_nieto = _lanzador_con_nieto(tmp_path)
+    inicio = time.monotonic()
+    res = ejecutar([sys.executable, str(guion)], timeout=4)
+    assert res.expiro is True and res.returncode is None
+    assert time.monotonic() - inicio < 15
+    assert "listo" in res.stdout              # lo leído antes de agotarse el tiempo no se pierde
+    if procesos.tabla_pid_ppid():             # sin tabla de procesos (macOS) no se puede mirar
+        assert pid_nieto.exists() and not _sigue_vivo(int(pid_nieto.read_text()))
+
+
+def test_la_consulta_de_version_no_se_cuelga_por_un_nieto(tmp_path, monkeypatch):
+    import time
+    from mrrobotia import herramientas
+    monkeypatch.setattr(herramientas, "TIMEOUT_VERSION", 3)
+    monkeypatch.setattr(herramientas, "TIMEOUT_REINTENTO_VERSION", 3, raising=False)
+    guion, _ = _lanzador_con_nieto(tmp_path)
+    H = Herramienta("py", "python", version_args=(str(guion),))
+    inicio = time.monotonic()
+    det = detectar(H, overrides={"py": {"path": sys.executable}})
+    assert det.disponible and det.version is None and det.error == "TimeoutExpired"
+    assert time.monotonic() - inicio < 20
+
+
+# ----------------------------------------------------- valores raros de `tools` en el objetivo
+class _ConTimeout(ModuloHerramienta):
+    nombre, titulo = "MX", "t"
+    herramienta = Herramienta("py", "python")
+
+    def _auditar(self, objetivo, det):
+        return []
+
+
+def test_timeout_del_objetivo_solo_si_es_un_numero_positivo():
+    m = _ConTimeout()
+    assert m._timeout({"tools": {"py": {"timeout": 30}}}) == 30
+    assert m._timeout({"tools": {"py": {"timeout": 2.5}}}) == 2.5
+    for raro in ("900", 0, -5, True, None, [], float("inf"), float("nan")):
+        assert m._timeout({"tools": {"py": {"timeout": raro}}}, 77) == 77
+
+
+def test_tools_mal_formado_no_tumba_la_deteccion():
+    """`"tools": {"py": "C:/py.exe"}`, un `path` que no es texto o un `tools` que no es un objeto: se ignora y se busca
+    en el PATH; antes lanzaba AttributeError o TypeError dentro del módulo."""
+    H = Herramienta("py", "no_existe_xyz_123")
+    for overrides in ({"py": "C:/py.exe"}, {"py": {"path": 123}}, {"py": ["x"]}, ["py"], "texto"):
+        det = detectar(H, overrides=overrides)
+        assert det.disponible is False and det.error == "no encontrada en PATH"
+    hallazgos = _Fake().ejecutar({"tools": ["no es un objeto"]})
+    assert [h.id for h in hallazgos] == ["MX-NO-INSTALADA"]

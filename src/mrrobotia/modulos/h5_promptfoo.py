@@ -1081,8 +1081,10 @@ class H5Promptfoo(ModuloHerramienta):
 
         # 4. juez y atacante
         def resolver(clave):
+            # La clave del juez (su api_key_env o la del chatbot) también sirve para leer su /v1/models.
+            var = (cfg[clave] or {}).get("api_key_env") or cfg["api_key_env"]
             return h5_comun.resolver_servidor("promptfoo", clave, cfg[clave], sujeto, cfg["api_key_env"],
-                                              _nombre_modelo_servido)
+                                              lambda url: _nombre_modelo_servido(url, os.environ.get(var)))
 
         juez, error = resolver("judge")
         if error:

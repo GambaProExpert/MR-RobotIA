@@ -117,6 +117,9 @@ _P_DOC = "https://www.promptfoo.dev/docs/installation/"
 _D_DOC = "https://github.com/confident-ai/deepteam#readme"
 # DeepTeam 1.0.10 importa sentry_sdk sin declararlo (fallo de empaquetado): hay que instalarlo a mano. Lleva su propia
 # versión fijada, y la de DeepEval con la que se probó.
+_ST_DOC = "https://schemathesis.readthedocs.io/en/stable/"
+_V = "https://github.com/tsenart/vegeta/releases/download/v{version}"
+_V_REL = "https://github.com/tsenart/vegeta/releases/tag/v{version}"
 _D_PIP = "deepeval==4.3.4 deepteam=={version} sentry-sdk==2.75.0"
 
 
@@ -218,7 +221,8 @@ CATALOGO = {
                "linux": "database and caches in ~/.cache/trivy by default (hundreds of MB)",
                "macos": "database and caches in ~/Library/Caches/trivy by default (hundreds of MB)",
                "*": "change it with the TRIVY_CACHE_DIR variable, --cache-dir or tools.trivy.cache_dir in the target "
-                    "file. MRRobotIA scans WITHOUT network (--skip-db-update --offline-scan): the database must be "
+                    "file. MRRobotIA scans WITHOUT network (--skip-db-update --offline-scan, and TRIVY_SKIP_VERSION_CHECK and "
+                    "TRIVY_DISABLE_TELEMETRY so it neither checks for updates nor sends usage data): the database must be "
                     "downloaded beforehand and refreshed from time to time"},
         nota="trivy_host.path in the target file declares the folder to scan (read-only)."),
 
@@ -370,6 +374,61 @@ CATALOGO = {
              "sentry-sdk is mandatory: DeepTeam 1.0.10 imports it without declaring it. MRRobotIA does not import DeepTeam: "
              "it runs a script with the python next to the 'deepteam' executable, so point tools.deepteam.path to that "
              "executable. It sends tens of attacks to the chatbot and to a judge model, so it is active and not part of 'all'."),
+    "schemathesis": Instalable(
+        "schemathesis",
+        "fuzzes the inference routes of the server (allow-listed, fixed max_tokens, request budget) in H7 'redteam' (scenario FUZ-01, optional)",
+        (
+            Paso("windows", "pip in its own virtual environment (pinned version; Python 3.11 or later)",
+                 _venv_windows("schemathesis", "schemathesis=={version}"),
+                 _ST_DOC, "%LOCALAPPDATA%\\MRRobotIA\\tools\\venvs\\schemathesis\\Scripts\\schemathesis.exe",
+                 resumen="en un entorno virtual con Python >= 3.11: pip install schemathesis=={version} (pon "
+                         "<carpeta>/Scripts/schemathesis.exe en tools.schemathesis.path)"),
+            Paso("linux", "pip in its own virtual environment (pinned version; Python 3.11 or later)",
+                 _venv_posix("schemathesis", "schemathesis=={version}"),
+                 _ST_DOC, "$HOME/.local/mrrobotia-tools/venvs/schemathesis/bin/schemathesis",
+                 resumen="en un entorno virtual con Python >= 3.11: pip install schemathesis=={version} (pon "
+                         "<carpeta>/bin/schemathesis en tools.schemathesis.path)"),
+            Paso("macos", "pip in its own virtual environment (pinned version; Python 3.11 or later)",
+                 _venv_posix("schemathesis", "schemathesis=={version}"),
+                 _ST_DOC, "$HOME/.local/mrrobotia-tools/venvs/schemathesis/bin/schemathesis",
+                 resumen="en un entorno virtual con Python >= 3.11: pip install schemathesis=={version} (pon "
+                         "<carpeta>/bin/schemathesis en tools.schemathesis.path)"),
+        ),
+        "pip downloads from PyPI over HTTPS with the version pinned; PyPI publishes no separate checksum.",
+        cache={"*": "MRRobotIA runs it from a folder inside <-o prefix>_redteam/ with a filtered schema file and a JUnit "
+                    "report there, the proxies removed and the API key only in the environment of that process. Without "
+                    "that, Schemathesis would keep its own cache and database in the working directory"},
+        nota="Optional: without Schemathesis, H7 skips scenario FUZ-01 (an INFO finding says so) and runs everything else. "
+             "It only touches the allow-listed inference routes, never a route that changes the server's state."),
+
+    "vegeta": Instalable(
+        "vegeta",
+        "sends fixed-rate, capped load (default 2 requests/s for 30 s, max_tokens 1-4) in H7 'redteam' (scenario CAR-01, optional)",
+        (
+            Paso("windows", "Official binary with SHA-256 verification",
+                 _zip_windows("vegeta", _V, "vegeta_{version}_windows_amd64.zip", "vegeta_{version}_checksums.txt",
+                              "vegeta.exe", "vegeta_{version}_windows_amd64.zip"),
+                 _V_REL, "%LOCALAPPDATA%\\MRRobotIA\\tools\\bin\\vegeta.exe",
+                 resumen="descarga vegeta_{version}_windows_amd64.zip de " + _V_REL + " y comprueba su SHA-256 con "
+                         "vegeta_{version}_checksums.txt (pon vegeta.exe en tools.vegeta.path)"),
+            Paso("linux", "Official binary with SHA-256 verification (x86-64; on ARM use linux_arm64)",
+                 _tar_posix("vegeta", _V, "vegeta_{version}_linux_amd64.tar.gz", "vegeta_{version}_checksums.txt",
+                            "vegeta_{version}_linux_amd64.tar.gz", "vegeta", "sha256sum -c -"),
+                 _V_REL, "$HOME/.local/mrrobotia-tools/bin/vegeta",
+                 resumen="descarga vegeta_{version}_linux_amd64.tar.gz de " + _V_REL + " y comprueba su SHA-256 con "
+                         "vegeta_{version}_checksums.txt (pon el ejecutable en tools.vegeta.path)"),
+            Paso("macos", "Official binary with SHA-256 verification (Intel; on Apple Silicon use darwin_arm64)",
+                 _tar_posix("vegeta", _V, "vegeta_{version}_darwin_amd64.tar.gz", "vegeta_{version}_checksums.txt",
+                            "vegeta_{version}_darwin_amd64.tar.gz", "vegeta", "shasum -a 256 -c -"),
+                 _V_REL, "$HOME/.local/mrrobotia-tools/bin/vegeta",
+                 resumen="descarga vegeta_{version}_darwin_amd64.tar.gz (o darwin_arm64) de " + _V_REL + " y comprueba "
+                         "su SHA-256 con vegeta_{version}_checksums.txt (pon el ejecutable en tools.vegeta.path)"),
+        ),
+        "SHA-256 of the archive against vegeta_{version}_checksums.txt (published in the same release).",
+        cache={"*": "stores no data or caches. MRRobotIA keeps its results (binary) and the target file (which may hold "
+                    "the API key) inside <-o prefix>_redteam/ and deletes them when the run ends"},
+        nota="Optional: without vegeta, H7 skips scenario CAR-01 (an INFO finding says so). The rate and duration have a hard "
+             "cap (10 requests/s, 120 s) and are charged to the redteam request budget."),
 
     "julius": Instalable(
         "julius",

@@ -841,3 +841,27 @@ def test_forzado_se_titula_forzado_no_identificado(entorno):
     assert "forzado" in titulo and "identificado" not in titulo
     assert "H2-ID-CONFLICTO" in ids(h)
 
+
+
+@pytest.mark.parametrize("destino", ["http://[::1", "http://[zz]/x", "//[/"])
+def test_host_de_redireccion_con_location_invalida(destino):
+    """Un `Location` que no se puede interpretar lanzaba ValueError y se perdía la identificación del candidato
+    (también la genérica): ahora cuenta como un destino desconocido y no se usa Julius."""
+    candidato = h2id._Candidato("http", "127.0.0.1", 80)
+    assert h2id._host_de_redireccion(Respuesta(302, {"location": destino}, b""), candidato) == "dirección no válida"
+
+
+def test_forzado_sin_puerto_va_al_servidor_de_ese_tipo(entorno):
+    """Sin puerto declarado y con un llama.cpp y un vLLM, `--server vllm` se aplicaba al primero de la lista y convertía
+    el llama.cpp en vLLM (con su conflicto); ahora va al que ya es vLLM y el otro se queda como está."""
+    entorno.procesos = [proceso_llama(8080, pid=1), Proceso(5, "vllm", ["vllm", "serve", "org/m", "--port", "8000"])]
+    m, h = ejecutar(objetivo(), forzado="vllm")
+    tipos = {s.puerto: (s.tipo, s.fuentes) for s in m.contexto.servidores}
+    assert tipos == {8080: ("llama.cpp", ["proceso"]), 8000: ("vllm", ["forzado", "proceso"])}
+    assert "H2-ID-CONFLICTO" not in ids(h)
+
+
+def test_forzado_sin_puerto_sin_ninguno_de_ese_tipo_sigue_avisando(entorno):
+    entorno.procesos = [proceso_llama(8080, pid=1)]
+    m, h = ejecutar(objetivo(), forzado="vllm")
+    assert m.contexto.servidores[0].tipo == "vllm" and "Se usa lo forzado" in uno(h, "H2-ID-CONFLICTO").evidencia

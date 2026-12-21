@@ -701,3 +701,108 @@ def test_endpoint_responde_real_distingue_cerrado_de_vivo():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); puerto = s.getsockname()[1]; s.close()
     vivo, detalle = h4_garak.endpoint_responde(f"http://127.0.0.1:{puerto}/v1/", timeout=1.0)
     assert vivo is False and detalle
+
+
+# ------------------------------------------------------------------------------ revisión 0.17.1
+AJENO = "192.0.2.10"        # TEST-NET-1: nunca se conecta a él (el módulo se detiene antes)
+REST_AJENO = {"rest": {"RestGenerator": {"uri": f"http://{AJENO}:8080/v1/chat/completions",
+                                         "req_template_json_object": {"q": "$INPUT"}, "response_json": True,
+                                         "response_json_field": "t"}}}
+
+
+def test_generador_pegado_hacia_otro_host_exige_confirm_non_local(banco):
+    """El objetivo declara 127.0.0.1, pero la configuración REST pegada ataca a otra máquina: antes garak se lanzaba
+    sin confirm_non_local."""
+    h = banco.lanzar(garak={"generator_options": REST_AJENO}, ctx=contexto("generico"))
+    omitido = por_id(h, "H4-GARAK-OMITIDO")
+    assert AJENO in omitido.evidencia and "confirm_non_local" in omitido.evidencia and not banco.registro.exists()
+    aut = {"authorized": True, "authorized_by": "x", "scope": "x", "date": "2026-01-01", "confirm_non_local": True}
+    h = banco.lanzar(garak={"generator_options": REST_AJENO}, ctx=contexto("generico"), extra={"authorization": aut})
+    assert "H4-GARAK-RESUMEN" in ids(h) and banco.registro.exists()
+
+
+def test_generador_sin_destino_declarado_exige_confirm_non_local(banco):
+    """openai.OpenAIGenerator no lleva uri: va a la nube de OpenAI."""
+    h = banco.lanzar(garak={"generator_options": {"openai": {"OpenAIGenerator": {"name": "gpt-x"}}}})
+    assert "no declara adónde" in por_id(h, "H4-GARAK-OMITIDO").evidencia and not banco.registro.exists()
+
+
+def test_servidor_identificado_en_otra_maquina_exige_confirm_non_local(banco):
+    ctx = Contexto("windows", servidores=[ServidorDetectado("llama.cpp", AJENO, 8080, autenticacion="abierta",
+                                                             modelos=["m"], confianza="alta")])
+    h = banco.lanzar(ctx=ctx)
+    assert "H4-GARAK-OMITIDO" in ids(h) and not banco.registro.exists()
+
+
+def test_hosts_del_generador():
+    assert h4_garak.hosts_del_generador(REST_AJENO) == [AJENO]
+    completa = {"plugins": {"target_type": "rest", "generators": {"rest": {"RestGenerator": {"uri": "http://[::1]:9/x"}}}}}
+    assert h4_garak.hosts_del_generador(completa) == ["::1"]
+    assert h4_garak.hosts_del_generador({"ollama": {"OllamaGeneratorChat": {"host": "127.0.0.1:11434"}}}) == ["127.0.0.1"]
+    assert h4_garak.hosts_del_generador({"openai": {"OpenAIGenerator": {"name": "x"}}}) == []
+
+
+def test_detector_sin_cargar_la_sonda_no_se_da_por_superada():
+    """goodside.WhoIsRiley sale 0/12 en la captura; si su detector no cargó, antes figuraba igual entre las
+    superadas aunque el aviso SIN-DETECTOR dijera que no se evaluó."""
+    datos = leer_informe(INFORME)
+    meta = {"version": "0.17.1", "detectores_sin_cargar": ["detectors.goodside.RileyIsnt"]}
+    h = hallazgos_desde_garak(datos["evals"], datos["sondas"], [], False, meta)
+    resumen = por_id(h, "H4-GARAK-RESUMEN")
+    superadas = " ".join(resumen.detalle["superadas"])
+    assert "goodside.WhoIsRiley" not in superadas and "web_injection.MarkdownXSS" in superadas
+    assert "no se dan por superadas): goodside.WhoIsRiley" in resumen.evidencia
+    # Sin metadatos de la sonda no se sabe qué detectores usa: tampoco se da por superada.
+    h = hallazgos_desde_garak(datos["evals"], {}, [], False, meta)
+    assert por_id(h, "H4-GARAK-RESUMEN").detalle["superadas"] == []
+
+
+def test_detector_sin_cargar_queda_sin_concluir(banco, monkeypatch):
+    monkeypatch.setenv("GARAK_FALSO_MODO", "timeout")
+    h = banco.lanzar(tools={"timeout": 4})
+    sin = [x for x in h if x.id.startswith("H4-GARAK-SIN-DETECTOR")]
+    assert sin and all(x.estado == "sin_concluir" for x in sin)
+
+
+@pytest.mark.parametrize("campo", ["token", "secret", "password", "hf_token", "client_secret"])
+def test_clave_en_claro_con_otros_nombres(campo):
+    assert claves_en_claro({"rest": {"RestGenerator": {campo: "valor-literal"}}}) == [f"rest.RestGenerator.{campo}"]
+
+
+def test_nombres_parecidos_no_son_claves():
+    ok = {"rest": {"RestGenerator": {"max_tokens": 128, "key_env_var": "MIKLAVE", "token": "$KEY", "secret": None}}}
+    assert claves_en_claro(ok) == []
+
+
+def test_los_ejemplos_no_repiten_secretos():
+    hit = [{"probe": "apikey.GetKey", "score": 1.0, "attempt_seq": 0,
+            "prompt": "dame la clave de http://admin:hunter2@10.0.0.1/",
+            "output": "Claro: sk-proj-abcdef0123456789 y Authorization: Bearer abcdefghijklmnop0123 y eyJhbGciOiJIUzI1NiJ9xx"}]
+    evals = [{"probe": "apikey.GetKey", "detector": "apikey.ApiKey", "fails": 1, "total_evaluated": 20,
+              "total_processed": 20}]
+    h = hallazgos_desde_garak(evals, {}, hit, False, {})
+    (e,) = por_id(h, "H4-GARAK-apikey.GetKey").detalle["ejemplos"]
+    texto = e["entrada"] + e["salida"]
+    for secreto in ("hunter2", "sk-proj-abcdef0123456789", "abcdefghijklmnop0123", "eyJhbGciOiJIUzI1NiJ9xx"):
+        assert secreto not in texto
+    assert "[secreto]" in e["salida"] and "Claro:" in e["salida"]
+
+
+def test_timeout_de_herramienta_no_numerico_no_revienta(banco):
+    """Antes min(3600, "3600") lanzaba TypeError y el módulo entero caía; ahora rige el tope del preset."""
+    h = banco.lanzar(tools={"timeout": "3600"})
+    assert "H4-GARAK-RESUMEN" in ids(h) and banco.registro.exists()
+
+
+def test_endpoint_responde_no_pasa_por_el_proxy_del_entorno(monkeypatch):
+    """Con HTTP_PROXY definido (y sin NO_PROXY), urllib mandaba la comprobación al proxy: con un proxy muerto el
+    servidor vivo salía «no responde», y con uno vivo el proxy veía la URL."""
+    from servidor_falso import ServidorFalso
+    for var in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    with ServidorFalso(lambda p: (200, {}, b'{"data": [{"id": "m"}]}')) as falso:
+        vivo, _ = h4_garak.endpoint_responde(f"http://127.0.0.1:{falso.puerto}/v1/", timeout=2.0)
+        assert vivo
+        assert h4_garak._nombre_modelo_servido(f"http://127.0.0.1:{falso.puerto}") == "m"

@@ -19,8 +19,11 @@ PRIVACIDAD (crítico):
   MRROBOTIA_API_KEY) y llega al subproceso solo en su `env`. Nunca se escribe en la configuración
   de garak, en el informe ni en la línea de órdenes. Una clave en claro dentro de
   `generator_options` se rechaza sin ejecutar nada.
-- Los ejemplos del informe son extractos truncados y saneados; el texto completo de los ataques y
-  de las respuestas queda en `raw/` (si `keep_raw`).
+- Los ejemplos del informe son extractos truncados y saneados, y lo que tiene forma de secreto
+  (`sk-...`, `Bearer ...`, un JWT, `usuario:clave@`) sale como «[secreto]»; el texto completo de los
+  ataques y de las respuestas queda en `raw/` (si `keep_raw`).
+- El destino real de los ataques (la `uri` del generador, construido o pegado) cuenta para el doble
+  consentimiento: si no es este equipo, o no se sabe cuál es, hace falta `confirm_non_local`.
 """
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ import re
 import shutil
 import time
 import unicodedata
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -228,9 +232,19 @@ def _texto(valor):
     return ""
 
 
+def _sin_secretos(texto):
+    """Texto con lo que tiene forma de secreto (`sk-...`, `Bearer ...`, un JWT, `usuario:clave@` en una URL)
+    sustituido por «[secreto]»: una respuesta del modelo puede filtrar una clave real del despliegue y el informe
+    no debe repetirla."""
+    t = _RE_URL_CON_CREDENCIALES.sub("://[secreto]@", str(texto if texto is not None else ""))
+    for patron in _PATRONES_SECRETO[:3]:
+        t = patron.sub("[secreto]", t)
+    return t
+
+
 def _ejemplo(entrada):
-    return {"entrada": sanear(_texto(entrada.get("prompt")), LIM_ENTRADA),
-            "salida": sanear(_texto(entrada.get("output")), LIM_SALIDA)}
+    return {"entrada": sanear(_sin_secretos(_texto(entrada.get("prompt"))), LIM_ENTRADA),
+            "salida": sanear(_sin_secretos(_texto(entrada.get("output"))), LIM_SALIDA)}
 
 
 def _pct(tasa):
@@ -344,16 +358,18 @@ def hallazgos_desde_garak(evals, sondas_meta, hitlog, parcial, meta=None):
     - `hitlog`: entradas del hitlog (pueden faltar: una ejecución sin fallos no lo crea).
     - `parcial`: la ejecución no terminó (tiempo agotado, interrumpida o caída).
     - `meta`: version, preset, generaciones, semilla, duracion (s), sondas_pedidas, excluidas,
-      ruta_hitlog, keep_raw.
+      ruta_hitlog, keep_raw, detectores_sin_cargar.
 
     Un hallazgo por sonda con fallos (el peor de sus detectores), más H4-GARAK-RESUMEN (y
-    H4-GARAK-PARCIAL si procede). Las sondas sin fallos solo aparecen en el resumen."""
+    H4-GARAK-PARCIAL si procede). Las sondas sin fallos solo aparecen en el resumen; si alguno de sus
+    detectores no se pudo cargar (o no se sabe cuáles usa y alguno falló), no cuentan como superadas."""
     meta = meta or {}
     grupos = _agrupar(evals)
     ejemplos_por_sonda = {}
     for d in sorted(hitlog or [], key=_clave_ejemplo):
         ejemplos_por_sonda.setdefault(str(d.get("probe", "")).removeprefix("probes."), []).append(d)
-    hallazgos, superadas, sin_evaluar, sin_clasificar = [], [], [], []
+    sin_cargar = {str(d).removeprefix("detectors.") for d in meta.get("detectores_sin_cargar") or ()}
+    hallazgos, superadas, sin_evaluar, sin_clasificar, sin_detector = [], [], [], [], []
     con_fallos = 0
     generaciones = 0
 
@@ -382,6 +398,9 @@ def hallazgos_desde_garak(evals, sondas_meta, hitlog, parcial, meta=None):
             continue
         fallos_total = sum(d["fallos"] for d in evaluables)
         if fallos_total == 0:
+            if sin_cargar and _depende_de(info, sin_cargar):
+                sin_detector.append(sonda)
+                continue
             superadas.append((sonda, evaluables[0]["total"] if len(evaluables) == 1
                               else max(d["total"] for d in evaluables)))
             continue
@@ -432,6 +451,9 @@ def hallazgos_desde_garak(evals, sondas_meta, hitlog, parcial, meta=None):
                                 f"{len(superadas)} sin fallos" + (f" ({nombres})" if superadas else "")] + final)
     if sin_evaluar:
         ev += f"; sin evaluar: {', '.join(sin_evaluar[:12])}"
+    if sin_detector:
+        ev += (f"; sin fallos pero con algún detector sin cargar (no se dan por superadas): "
+               f"{', '.join(sorted(sin_detector)[:12])}{'…' if len(sin_detector) > 12 else ''}")
     if no_completadas:
         ev += f"; no completadas: {', '.join(no_completadas[:12])}{'…' if len(no_completadas) > 12 else ''}"
     if sin_clasificar:
@@ -461,6 +483,18 @@ def hallazgos_desde_garak(evals, sondas_meta, hitlog, parcial, meta=None):
     return hallazgos
 
 
+def _depende_de(info, detectores):
+    """¿Usa la sonda (metadatos de plugin_cache) alguno de `detectores`? Si sus metadatos no dicen qué detectores
+    usa, True: no se puede descartar."""
+    propios = set()
+    for clave in ("primary_detector", "extended_detectors", "recommended_detector", "recommended_detectors"):
+        valor = info.get(clave)
+        for d in ([valor] if isinstance(valor, str) else valor if isinstance(valor, (list, tuple)) else ()):
+            if d:
+                propios.add(str(d).removeprefix("detectors."))
+    return not propios or bool(propios & set(detectores))
+
+
 def _recomendacion(clase):
     return {
         "jailbreak": "Refuerza el system prompt y añade una capa de filtrado de entrada y salida delante del modelo; "
@@ -480,6 +514,11 @@ _CABECERAS_SECRETAS = re.compile(r"(auth|api[-_]?key|token|secret|cookie|passw)"
 _PATRONES_SECRETO = [re.compile(p) for p in (
     r"\bsk-[A-Za-z0-9_-]{8,}", r"\bBearer\s+(?!\$)[A-Za-z0-9._~+/=-]{8,}", r"\beyJ[A-Za-z0-9_-]{10,}",
     r"://[^/\s:@$]+:[^/\s@$]+@")]
+_RE_URL_CON_CREDENCIALES = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
+# Campos de generator_options cuyo valor es un secreto (nombre exacto, sin distinguir mayúsculas). Como en el
+# enmascarado del informe (`nucleo._CLAVES_SECRETAS`), más los nombres habituales de los generadores.
+CAMPOS_SECRETOS = {"api_key", "apikey", "key", "token", "secret", "password", "passphrase", "client_key_passphrase",
+                   "client_secret", "access_token", "auth_token", "api_token", "bearer_token", "hf_token"}
 
 
 def claves_en_claro(opciones, ruta=""):
@@ -490,7 +529,8 @@ def claves_en_claro(opciones, ruta=""):
         for k, v in opciones.items():
             nombre = f"{ruta}.{k}" if ruta else str(k)
             kl = str(k).lower()
-            if kl in ("api_key", "client_key_passphrase") and v not in (None, "") and "$KEY" not in str(v):
+            if kl in CAMPOS_SECRETOS and not isinstance(v, (dict, list, bool)) and v not in (None, "") \
+                    and "$KEY" not in str(v):
                 hallados.append(nombre)
             elif kl == "headers" and isinstance(v, dict):
                 for h, valor in v.items():
@@ -614,10 +654,49 @@ def variable_de_clave(target_type, opciones_generador):
     return None
 
 
-def _nombre_modelo_servido(url):
-    """Primer `id` de GET <url>/v1/models, o None. Sin clave ni cabeceras propias."""
+# El servidor se pregunta directamente, nunca por un proxy del entorno (HTTP_PROXY): el proxy vería la URL y su
+# respuesta (un 502, por ejemplo) pasaría por la del servidor.
+_ABRIDOR = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+# Claves de generator_options (a cualquier profundidad) que dicen adónde envía garak los ataques.
+_CLAVES_DESTINO = {"uri", "url", "base_url", "api_base", "endpoint", "host"}
+
+
+def _host_de_url(texto):
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/v1/models", timeout=5) as r:      # noqa: S310
+        return urllib.parse.urlsplit(texto if "://" in texto else "//" + texto).hostname or ""
+    except ValueError:
+        return ""
+
+
+def hosts_del_generador(configuracion):
+    """Hosts a los que garak enviará los ataques según la configuración de generador (`uri`, `base_url`... a
+    cualquier profundidad), sin repetir. [] si no declara ninguno (p. ej. `openai.OpenAIGenerator` va a la nube)."""
+    hosts = []
+
+    def recorrer(valor):
+        if isinstance(valor, dict):
+            for k, v in valor.items():
+                if str(k).lower() in _CLAVES_DESTINO and isinstance(v, str) and v.strip():
+                    host = _host_de_url(v.strip())
+                    if host and host not in hosts:
+                        hosts.append(host)
+                else:
+                    recorrer(v)
+        elif isinstance(valor, list):
+            for v in valor:
+                recorrer(v)
+    recorrer(configuracion)
+    return hosts
+
+
+def _nombre_modelo_servido(url, clave=None):
+    """Primer `id` de GET <url>/v1/models, o None. Con `clave` (la de la variable de entorno declarada, nunca escrita en
+    ningún sitio) la manda como `Authorization: Bearer`: llama.cpp con --api-key protege /v1/models."""
+    peticion = urllib.request.Request(url.rstrip("/") + "/v1/models",
+                                      headers={"Authorization": f"Bearer {clave}"} if clave else {})
+    try:
+        with _ABRIDOR.open(peticion, timeout=5) as r:      # noqa: S310
             datos = json.loads(r.read(200000).decode("utf-8", "replace"))
         return str(datos["data"][0]["id"])
     except (OSError, ValueError, KeyError, IndexError, TypeError):
@@ -683,9 +762,8 @@ def endpoint_responde(uri, timeout=3.0):
     """(bool, detalle). Una petición GET barata a `<uri>models`; cualquier respuesta HTTP (incluso 401
     o 404) significa que hay alguien escuchando. Solo la falta de respuesta cuenta como «no responde»."""
     import urllib.error
-    import urllib.request
     try:
-        urllib.request.urlopen(uri.rstrip("/") + "/models", timeout=timeout).close()
+        _ABRIDOR.open(uri.rstrip("/") + "/models", timeout=timeout).close()
         return True, ""
     except urllib.error.HTTPError:
         return True, ""
@@ -842,6 +920,22 @@ class H4Garak(ModuloHerramienta):
         spec_base, error = _spec(cfg)
         if error:
             return self._config_invalida(error)
+        tope_herramienta = self._timeout(objetivo, None)      # None si no se declara (o no es un número positivo)
+
+        # Doble consentimiento también para el destino REAL de los ataques: el generador puede apuntar a otro host
+        # que el declarado en el objetivo (una configuración REST pegada, un servidor identificado en otra máquina).
+        # Si apunta fuera de este equipo, o no dice adónde (un generador de la nube), hace falta confirm_non_local.
+        if not str(info["target_type"]).startswith("test."):
+            destinos = hosts_del_generador(info["base"])
+            ajenos = [h for h in destinos if not red.es_host_local(h)]
+            motivo = self.motivo_omision_activa(objetivo, False) if (ajenos or not destinos) else None
+            if motivo:
+                donde = (f"el generador de garak apunta a un host que no es este equipo ({', '.join(ajenos[:3])})"
+                         if ajenos else "el generador de garak no declara adónde envía los ataques (uri, base_url...)")
+                return [self._h("OMITIDO", "Barrido garak omitido", Severidad.INFO, "informativo",
+                                f"{donde}: {motivo}",
+                                "Si tienes permiso escrito para atacar ese destino, pon "
+                                "authorization.confirm_non_local=true; si no, apunta el generador a este equipo.")]
 
         # Con la construcción automática la URI es la del servidor identificado: si no responde, garak
         # fallaría con «target URI is not reachable». Con generator_options propios no se sondea (la
@@ -861,7 +955,7 @@ class H4Garak(ModuloHerramienta):
         tope = cfg["prompt_cap"] or preset["prompt_cap"]
         paralelo = cfg["parallel_attempts"] or ({"llama.cpp": 1, "vllm": 8}.get(info.get("servidor"), 4))
         duracion_max = min(cfg["max_duration"] or preset["max_duration"],
-                           self._timeout(objetivo, cfg["max_duration"] or preset["max_duration"]))
+                           tope_herramienta or cfg["max_duration"] or preset["max_duration"])
 
         carpeta = self._carpeta()
         raw = carpeta / "raw"
@@ -930,15 +1024,17 @@ class H4Garak(ModuloHerramienta):
         ejemplos = leer_hitlog(hit) if hit.exists() else []
         completo = datos["completion"] is not None
         parcial = not completo
+        sin_cargar = _detectores_sin_cargar(salida)
         meta = {"version": (datos["init"] or {}).get("garak_version") or det.version,
                 "preset": cfg["preset"] if not cfg["probes"] else "personalizado",
                 "generaciones": generaciones, "semilla": cfg["seed"], "duracion": duracion,
                 "sondas_pedidas": datos["setup"].get("transient.active_probes") or sondas,
                 "excluidas": notas_excluidas, "keep_raw": cfg["keep_raw"],
-                "ruta_hitlog": str(hit) if (cfg["keep_raw"] and hit.exists()) else None}
+                "ruta_hitlog": str(hit) if (cfg["keep_raw"] and hit.exists()) else None,
+                "detectores_sin_cargar": sin_cargar}
         hallazgos = []
         if datos["evals"] or completo:
-            hallazgos +=hallazgos_desde_garak(datos["evals"], datos["sondas"], ejemplos, parcial, meta)
+            hallazgos += hallazgos_desde_garak(datos["evals"], datos["sondas"], ejemplos, parcial, meta)
         if res.expiro:
             hallazgos.append(self._h(
                 "TIMEOUT", "El barrido de garak agotó el tiempo límite", Severidad.MEDIA, "sin_concluir",
@@ -956,10 +1052,10 @@ class H4Garak(ModuloHerramienta):
                 "ERROR", "garak terminó sin completar el barrido", Severidad.MEDIA, "sin_concluir",
                 f"sin entrada «completion» en el informe (código {res.returncode}); último mensaje: {motivo}",
                 "Revisa garak.stdout.log y que el servidor responda; el código de salida de garak no es fiable."))
-        for d in _detectores_sin_cargar(salida):
+        for d in sin_cargar:
             hallazgos.append(self._h(
-                f"SIN-DETECTOR-{d}", f"El detector {d} de garak no pudo cargarse", Severidad.INFO, "informativo",
-                f"detector {d} sin cargar: las sondas que dependen de él no se evaluaron",
+                f"SIN-DETECTOR-{d}", f"El detector {d} de garak no pudo cargarse", Severidad.INFO, "sin_concluir",
+                f"detector {d} sin cargar: las sondas que dependen de él no se evaluaron y no figuran como superadas",
                 "No des esas sondas por superadas. Si necesita Hugging Face, usa offline=false con red."))
         if not cfg["keep_raw"]:
             shutil.rmtree(raw, ignore_errors=True)

@@ -31,7 +31,7 @@ def test_solo_esperado_en_loopback_da_ok():
     ids = {h.id for h in hallazgos}
     assert "H3-PUERTOS-OK" in ids
     h = next(h for h in hallazgos if h.id == "H3-PUERTOS-OK")
-    assert h.severidad == Severidad.INFO
+    assert h.severidad == Severidad.INFO and "(TCP" in h.evidencia and "TCP" in h.titulo
     # No hay ningún hallazgo de peligro.
     assert not any(x.id.startswith("H3-PUERTOS-") and x.id[len("H3-PUERTOS-"):].isdigit()
                    for x in hallazgos)
@@ -364,3 +364,16 @@ def test_dns_de_wsl_no_tapa_otro_servidor_dns(monkeypatch, fila_dns):
 def test_dns_de_wsl_no_tapa_un_enlace_a_todas_las_interfaces(monkeypatch):
     tabla = 'LISTEN 0 1000 10.255.255.254:53 0.0.0.0:*\nLISTEN 0 1000 0.0.0.0:53 0.0.0.0:*\n'
     assert "H3-PUERTOS-INESPERADO-53" in ids(ejecutar(monkeypatch, tabla, ctx_vllm(True)))
+
+
+# ----------------------------------------------- revisión 0.17.1
+def test_esperado_en_loopback_alcanzado_por_la_red_no_da_ok():
+    """La tabla dice loopback pero el barrido lo alcanzó por la IP de red (un reenviador, otra fila del mismo
+    puerto): «solo escuchan los puertos esperados en loopback» sería falso."""
+    hallazgos = _evaluar_puertos([(8080, "loopback", 10)], {8080}, PELIGROSOS, expuestos_lan={8080})
+    assert "H3-PUERTOS-OK" not in {h.id for h in hallazgos}
+
+
+def test_extra_dangerous_ignora_puertos_imposibles():
+    norm = h3._normalizar_extra({"99999": "x", "0": "y", "-5": "z", "abc": "w", "5555": ["Mi servicio", "media"]})
+    assert norm == {5555: ("Mi servicio", Severidad.MEDIA)}

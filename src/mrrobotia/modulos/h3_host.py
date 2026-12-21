@@ -7,7 +7,7 @@ MRRobotIA no reimplementa el escaneo de CVEs: orquesta Trivy de forma LOCAL y
 OFFLINE y normaliza su salida JSON a los `Hallazgo` del informe único. Si el host
 auditado no es este equipo, solo se analiza una ruta local declarada, y se aclara.
 
-Tres categorías de hallazgo, con su encaje en los marcos del TFG:
+Tres categorías de hallazgo, con su encaje en los marcos de referencia (OWASP, ATLAS, NIST):
 - Vulnerabilidades (CVE) de paquetes del sistema y lenguajes → cadena de
   suministro (OWASP LLM03, ATLAS AML.T0010).
 - Malas configuraciones (Dockerfile, IaC, Kubernetes…) → misma familia.
@@ -23,6 +23,7 @@ Atacante del modelo de amenazas: A4 (cadena de suministro) y A3 (acceso a disco)
 from __future__ import annotations
 
 import json
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -84,23 +85,41 @@ def _recorta_linea(texto, n=160):
     return (lineas[-1] if lineas else "")[:n]
 
 
-def _hallazgos_desde_trivy(obj, antiguedad=None):
+CLASES_PAQUETES = ("os-pkgs", "lang-pkgs")
+
+
+def _hallazgos_desde_trivy(obj, antiguedad=None, escaneres=None):
     """Convierte el JSON de `trivy fs` en una lista de `Hallazgo`. Función PURA:
     NO toca disco ni procesos, por lo que es directamente testeable.
 
     `obj` es el diccionario ya parseado (`json.loads` de la salida de Trivy).
     `antiguedad` queda reservado para una futura señal de frescura de la base de
     datos; hoy el aviso de escaneo offline lo antepone `_auditar` como contexto.
+    `escaneres`: los pedidos a Trivy. Si incluye `vuln` y Trivy no encontró ningún paquete
+    (ni manifiesto de dependencias ni paquetes del sistema), se añade `H3-HOST-SIN-PAQUETES`
+    (sin concluir): no haber CVE no significa nada si no se cruzó ningún paquete con la base.
 
     PRIVACIDAD: de los secretos solo se usan `RuleID`, `Target` y `StartLine`.
     Los campos `Match`/`Code` (que contienen el valor del secreto) NO se leen.
     """
     vulns, miscfgs, secrets = [], [], []
+    resultados = [r for r in (obj.get("Results") or []) if isinstance(r, dict) and r.get("Target")]
+    con_paquetes = sum(1 for r in resultados if r.get("Class") in CLASES_PAQUETES
+                       or r.get("Vulnerabilities") or r.get("Packages"))
+    de_config = sum(1 for r in resultados if r.get("Class") == "config" or r.get("Misconfigurations"))
+    sin_paquetes = None
+    if escaneres is not None and "vuln" in escaneres and not con_paquetes:
+        sin_paquetes = Hallazgo(
+            "H3-HOST", "H3-HOST-SIN-PAQUETES",
+            "Trivy no encontró paquetes que cruzar con su base de vulnerabilidades",
+            Severidad.INFO, "sin_concluir",
+            "ningún manifiesto de dependencias (requirements.txt, poetry.lock, package-lock.json...) ni paquetes "
+            "del sistema en la ruta: que no haya CVE no dice nada de las dependencias del despliegue",
+            "Apunta trivy_host.path a la carpeta con los ficheros de dependencias fijadas (lock) del despliegue o, "
+            "para los paquetes del sistema, analiza la imagen o el sistema de ficheros raíz con Trivy.", REFS_SUPPLY)
 
-    for result in (obj.get("Results") or []):
+    for result in resultados:
         target = result.get("Target")
-        if not target:
-            continue
 
         for v in (result.get("Vulnerabilities") or []):
             vid = v.get("VulnerabilityID") or "?"
@@ -140,10 +159,13 @@ def _hallazgos_desde_trivy(obj, antiguedad=None):
     ]
 
     if not (vulns or miscfgs or secrets):
-        return [Hallazgo(
+        limpio = Hallazgo(
             "H3-HOST", "H3-HOST-LIMPIO",
             "Trivy no encontró vulnerabilidades, secretos ni configuraciones inseguras por encima del umbral",
-            Severidad.INFO, "informativo", "", "", REFS_SUPPLY)]
+            Severidad.INFO, "informativo",
+            f"{len(resultados)} objetivo(s) analizados por Trivy: {con_paquetes} con paquetes, {de_config} de "
+            "configuración", "", REFS_SUPPLY)
+        return [limpio] + ([sin_paquetes] if sin_paquetes else [])
 
     salida, truncado = [], False
     for _, lista in categorias:
@@ -161,8 +183,29 @@ def _hallazgos_desde_trivy(obj, antiguedad=None):
             Severidad.INFO, "informativo", "; ".join(partes),
             f"Se muestran como máximo {MAX_POR_CATEGORIA} hallazgos por categoría; "
             "consulta el informe completo de Trivy para verlos todos.", REFS_SUPPLY))
+    if sin_paquetes:
+        salida.append(sin_paquetes)
 
     return salida
+
+
+def _lista_csv(valor, defecto):
+    """Lista de cadenas de un valor del objetivo que puede venir como lista o como «a,b,c»."""
+    if isinstance(valor, str):
+        valor = valor.split(",")
+    if not isinstance(valor, (list, tuple)):
+        return list(defecto)
+    lista = [str(v).strip() for v in valor if str(v).strip()]
+    return lista or list(defecto)
+
+
+def entorno_trivy():
+    """Entorno de Trivy sin red propia: aun con `--offline-scan` y `--skip-db-update`, Trivy consulta si hay versión
+    nueva y avisos, y envía telemetría (medido con Trivy 0.76.2: conexiones a Cloudflare y a Google durante el escaneo).
+    Se cortan por variable de entorno, que una versión antigua sin esas opciones ignora en lugar de fallar."""
+    entorno = dict(os.environ)
+    entorno.update({"TRIVY_SKIP_VERSION_CHECK": "true", "TRIVY_DISABLE_TELEMETRY": "true"})
+    return entorno
 
 
 class H3Host(ModuloHerramienta):
@@ -185,6 +228,7 @@ class H3Host(ModuloHerramienta):
 
     def _auditar(self, objetivo, det) -> list[Hallazgo]:
         cfg = objetivo.get("trivy_host", {}) or {}
+        cfg = cfg if isinstance(cfg, dict) else {}
         ruta = cfg.get("path")
         local = red.es_host_local(destino_declarado(objetivo).host)
         if not ruta and not local:
@@ -195,17 +239,25 @@ class H3Host(ModuloHerramienta):
                 "el host auditado no es este equipo y Trivy solo lee el disco local",
                 "Ejecuta MRRobotIA en ese host, o declara en trivy_host.path una copia local de su despliegue.",
                 REFS_SUPPLY)]
+        if ruta and str(ruta).lstrip().startswith("-"):
+            # La ruta va como último argumento de `trivy fs`: con «-» delante se leería como una opción.
+            return [Hallazgo(
+                "H3-HOST", "H3-HOST-ERROR",
+                "trivy_host.path no es válida",
+                Severidad.INFO, "sin_concluir", "la ruta empieza por «-»; no se ha ejecutado Trivy",
+                "Corrige trivy_host.path (usa una ruta que no empiece por «-», o anteponle «./»).", REFS_SUPPLY)]
         if not ruta or not Path(ruta).exists():
             return [Hallazgo(
                 "H3-HOST", "H3-HOST-SIN-RUTA",
+                "La ruta declarada en trivy_host.path no existe" if ruta else
                 "No se declaró una ruta local que escanear con Trivy",
-                Severidad.INFO, "informativo", str(ruta) if ruta else "",
+                Severidad.INFO, "sin_concluir" if ruta else "informativo", str(ruta) if ruta else "",
                 "Declara trivy_host.path (p. ej. el directorio del despliegue) para el "
                 "escaneo de vulnerabilidades/secretos/config.", REFS_SUPPLY)]
 
-        escaneres = cfg.get("scanners", ["vuln", "misconfig", "secret"])
-        severidad = cfg.get("severity", "CRITICAL,HIGH,MEDIUM,LOW")
-        cache = objetivo.get("tools", {}).get("trivy", {}).get("cache_dir")
+        escaneres = _lista_csv(cfg.get("scanners"), ("vuln", "misconfig", "secret"))
+        severidad = ",".join(_lista_csv(cfg.get("severity"), ("CRITICAL", "HIGH", "MEDIUM", "LOW")))
+        cache = ((objetivo.get("tools") or {}).get("trivy") or {}).get("cache_dir")
 
         cmd = [
             det.ruta, "fs", "--quiet", "--format", "json",
@@ -217,7 +269,7 @@ class H3Host(ModuloHerramienta):
             cmd += ["--cache-dir", cache]
         cmd += [ruta]
 
-        res = herramientas.ejecutar(cmd, timeout=self._timeout(objetivo, 900))
+        res = herramientas.ejecutar(cmd, timeout=self._timeout(objetivo, 900), env=entorno_trivy())
 
         if res.expiro:
             return [Hallazgo(
@@ -228,7 +280,8 @@ class H3Host(ModuloHerramienta):
                 "Aumenta tools.trivy.timeout o reduce el alcance (trivy_host.path).",
                 REFS_SUPPLY)]
 
-        if res.error is None and res.returncode not in (0, None) and not res.stdout.strip()                 and _falta_base_trivy(res.stderr):
+        if (res.error is None and res.returncode not in (0, None) and not res.stdout.strip()
+                and _falta_base_trivy(res.stderr)):
             return [Hallazgo(
                 "H3-HOST", "H3-HOST-SIN-BASE",
                 "Trivy está instalado pero le falta su base de datos de vulnerabilidades",
@@ -259,7 +312,14 @@ class H3Host(ModuloHerramienta):
                 "Comprueba la versión de Trivy; MRRobotIA espera la salida de "
                 "'trivy fs --format json'.", REFS_SUPPLY)]
 
-        hallazgos = _hallazgos_desde_trivy(obj)
+        if not isinstance(obj, dict):
+            return [Hallazgo(
+                "H3-HOST", "H3-HOST-ERROR",
+                "No se pudo interpretar la salida JSON de Trivy",
+                Severidad.MEDIA, "informativo", f"se esperaba un objeto JSON y llegó {type(obj).__name__}",
+                "Comprueba la versión de Trivy; MRRobotIA espera la salida de "
+                "'trivy fs --format json'.", REFS_SUPPLY)]
+        hallazgos = _hallazgos_desde_trivy(obj, escaneres=escaneres)
         # Honestidad sobre el envejecimiento de la DB: se escanea offline.
         hallazgos.insert(0, Hallazgo(
             "H3-HOST", "H3-HOST-OFFLINE",

@@ -113,3 +113,69 @@ def test_m2_manifiesto_con_bom(tmp_path):
     manif.write_text(json.dumps({"a.gguf": {"sha256": sha256_fichero(art)}}), encoding="utf-8-sig")
     hs = M2Integridad().ejecutar({"manifest": str(manif), "artifacts": [{"path": str(art)}]})
     assert "M2-OK-a.gguf" in [h.id for h in hs]
+
+
+# ------------------------------------------------------- entradas raras: un fallo no se lleva el resto de M2
+def _ids(hallazgos):
+    return [h.id for h in hallazgos]
+
+
+def test_m2_manifiesto_ilegible_no_impide_comparar_los_hashes_declarados(tmp_path):
+    art = _crear(tmp_path / "modelo.gguf", b"pesos")
+    for contenido in ("{no es json", "[1, 2]", '"texto"'):
+        manif = tmp_path / "manifiesto.json"
+        manif.write_text(contenido, encoding="utf-8")
+        hallazgos = M2Integridad().ejecutar({"manifest": str(manif), "manifest_signed": True,
+                                             "artifacts": [{"path": str(art), "sha256": sha256_fichero(art)}]})
+        assert _ids(hallazgos) == ["M2-MANIF-ILEGIBLE", "M2-OK-modelo.gguf"]
+        assert hallazgos[0].severidad == Severidad.ALTA
+
+
+def test_m2_manifiesto_con_el_hash_como_texto(tmp_path):
+    """`{"modelo.gguf": "<sha256>"}` sin el objeto intermedio: se acepta en lugar de reventar con AttributeError."""
+    art = _crear(tmp_path / "modelo.gguf", b"pesos")
+    manif = tmp_path / "manifiesto.json"
+    manif.write_text(json.dumps({"modelo.gguf": sha256_fichero(art), "otro.gguf": 5}), encoding="utf-8")
+    otro = _crear(tmp_path / "otro.gguf", b"x")
+    hallazgos = M2Integridad().ejecutar({"manifest": str(manif), "manifest_signed": True,
+                                         "artifacts": [{"path": str(art)}, {"path": str(otro)}]})
+    assert _ids(hallazgos) == ["M2-OK-modelo.gguf", "M2-SHA-INVALIDO-otro.gguf"]
+
+
+def test_m2_una_carpeta_no_se_lee_como_fichero(tmp_path):
+    """Una base ChromaDB es una carpeta: antes, abrirla tumbaba todo M2 (PermissionError en Windows)."""
+    base = tmp_path / "chroma_db"
+    base.mkdir()
+    art = _crear(tmp_path / "modelo.gguf", b"pesos")
+    hallazgos = M2Integridad().ejecutar({"artifacts": [{"path": str(base), "sha256": "0" * 64},
+                                                       {"path": str(art), "sha256": sha256_fichero(art)}]})
+    assert _ids(hallazgos) == ["M2-NO-FICHERO-chroma_db", "M2-OK-modelo.gguf"]
+    assert (hallazgos[0].severidad, hallazgos[0].estado) == (Severidad.INFO, "sin_concluir")
+
+
+def test_m2_entradas_de_artifacts_mal_formadas(tmp_path):
+    art = _crear(tmp_path / "modelo.gguf", b"pesos")
+    sha = sha256_fichero(art)
+    hallazgos = M2Integridad().ejecutar({"artifacts": ["modelo.gguf", {"sha256": sha}, {"path": 5},
+                                                       {"path": str(art), "sha256": sha}]})
+    assert _ids(hallazgos) == ["M2-ARTEFACTO-INVALIDO"] * 3 + ["M2-OK-modelo.gguf"]
+    # Un único objeto en lugar de una lista también se revisa.
+    assert _ids(M2Integridad().ejecutar({"artifacts": {"path": str(art), "sha256": sha}})) == ["M2-OK-modelo.gguf"]
+
+
+def test_m2_un_artefacto_ilegible_no_impide_revisar_los_demas(tmp_path, monkeypatch):
+    from mrrobotia.modulos import m2_integridad
+    malo = _crear(tmp_path / "malo.gguf", b"x")
+    bueno = _crear(tmp_path / "bueno.gguf", b"y")
+    sha_bueno = sha256_fichero(bueno)
+    real = m2_integridad.sha256_fichero
+
+    def falla_con_malo(ruta, *a, **k):
+        if str(ruta).endswith("malo.gguf"):
+            raise PermissionError("sin permiso")
+        return real(ruta, *a, **k)
+
+    monkeypatch.setattr(m2_integridad, "sha256_fichero", falla_con_malo)
+    hallazgos = M2Integridad().ejecutar({"artifacts": [{"path": str(malo)}, {"path": str(bueno), "sha256": sha_bueno}]})
+    assert _ids(hallazgos) == ["M2-ILEGIBLE-malo.gguf", "M2-OK-bueno.gguf"]
+    assert "sin permiso" not in hallazgos[0].evidencia and "PermissionError" in hallazgos[0].evidencia

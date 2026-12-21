@@ -14,7 +14,7 @@ Principios (ver HITOS.md):
   y NUNCA con `shell=True` (evita inyección por la shell del host).
 - Sin dependencias de ejecución nuevas: solo biblioteca estándar.
 - Trazabilidad: cada ejecución deja un hallazgo informativo con la versión usada,
-  para que los resultados del TFG sean reproducibles (sin volcar secretos).
+  para que los resultados sean reproducibles (sin volcar secretos).
 """
 from __future__ import annotations
 
@@ -108,30 +108,79 @@ def _extraer_version(texto, patron=None):
 
 
 # Tiempo de la consulta de versión. Un arranque en frío de un script de Node (promptfoo) puede pasar de 30 s (medido:
-# 32,7 s la primera vez y 2,4 s después), y un fallo no es una versión ilegible: se reintenta UNA vez (acotado).
+# 32,7 s la primera vez y 2,4 s después), y un fallo no es una versión ilegible: se reintenta UNA vez (acotado). El
+# reintento ya encuentra las cachés calientes, así que su tope es corto: el peor caso de `--check-tools` con 7
+# herramientas baja de unos 14 min a unos 9-10.
 TIMEOUT_VERSION = 60
 TIMEOUT_VERSION_CON_CWD = 90
+TIMEOUT_REINTENTO_VERSION = 20
 REINTENTOS_VERSION = 1
+# Espera máxima a que se cierren las tuberías tras matar el árbol de procesos de una ejecución que agotó su tiempo.
+ESPERA_TRAS_MATAR = 5
+
+
+def _a_texto(valor, encoding=None):
+    """Salida parcial de un `TimeoutExpired` como texto: en POSIX llega en bytes aunque se pidiera texto."""
+    if isinstance(valor, bytes):
+        return valor.decode(encoding or "utf-8", "replace")
+    return valor or ""
+
+
+def _ejecutar_capturando(args, timeout, *, cwd=None, env=None, entrada=None, encoding=None):
+    """Como `subprocess.run(capture_output=True, text=True, timeout=...)`, pero al agotarse el tiempo mata el ÁRBOL de
+    procesos y no solo el hijo directo. En Windows, `run` mata el hijo y luego espera SIN LÍMITE a que se cierren las
+    tuberías: un nieto que las herede (el python.exe real tras el lanzador de un entorno virtual, el node.exe tras un
+    `.cmd` de npm) lo deja colgado (medido: un tope de 2 s se convirtió en 25 s). Aquí, tras matar el árbol, la espera a
+    las tuberías está acotada (`ESPERA_TRAS_MATAR`). Devuelve (returncode, stdout, stderr); si se agota el tiempo, lanza
+    `TimeoutExpired` con lo leído hasta entonces, como `run`."""
+    # En POSIX el hijo va en su propia sesión: `_matar_arbol` mata su grupo de procesos, nunca el del auditor.
+    kw = {} if os.name == "nt" else {"start_new_session": True}
+    proc = subprocess.Popen(list(args), stdin=subprocess.PIPE if entrada is not None else None,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding=encoding,
+                            errors="replace", cwd=cwd, env=env, **kw)
+    try:
+        salida, error = proc.communicate(entrada, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        _matar_arbol(proc)
+        try:
+            salida, error = proc.communicate(timeout=ESPERA_TRAS_MATAR)
+        except subprocess.TimeoutExpired:
+            # Algo salió del árbol y retiene las tuberías: se abandona la lectura (sus hilos son daemon).
+            salida, error = e.stdout, e.stderr
+        raise subprocess.TimeoutExpired(proc.args, timeout, output=_a_texto(salida, encoding),
+                                        stderr=_a_texto(error, encoding)) from None
+    except BaseException:
+        _matar_arbol(proc)          # Ctrl-C u otro error: no se deja nada corriendo
+        raise
+    return proc.returncode, salida, error
 
 
 def _consultar_version(herramienta, ruta, env, cwd=None):
     """Versión que imprime la herramienta, o None. Si la consulta agota el tiempo o no da versión, se repite hasta
-    `REINTENTOS_VERSION` veces antes de rendirse; si el último intento agota el tiempo, la excepción sube a `detectar`."""
+    `REINTENTOS_VERSION` veces, con un tope de `TIMEOUT_REINTENTO_VERSION`, antes de rendirse; si el último intento
+    agota el tiempo, la excepción sube a `detectar`."""
     tiempo = TIMEOUT_VERSION_CON_CWD if cwd else TIMEOUT_VERSION
     version = None
     for intento in range(REINTENTOS_VERSION + 1):
+        tope = tiempo if intento == 0 else min(tiempo, TIMEOUT_REINTENTO_VERSION)
         try:
-            proc = subprocess.run(
-                [ruta, *herramienta.version_args],
-                capture_output=True, text=True, errors="replace", timeout=tiempo, env=env, cwd=cwd)
+            _, salida, error = _ejecutar_capturando([ruta, *herramienta.version_args], tope, cwd=cwd, env=env)
         except subprocess.TimeoutExpired:
             if intento >= REINTENTOS_VERSION:
                 raise
             continue
-        version = _extraer_version((proc.stdout or "") + "\n" + (proc.stderr or ""), herramienta.version_patron)
+        version = _extraer_version((salida or "") + "\n" + (error or ""), herramienta.version_patron)
         if version is not None:
             return version
     return version
+
+
+def ruta_declarada(herramienta, overrides):
+    """`tools.<nombre>.path` del objetivo si es un texto no vacío; None si no se declara o no tiene esa forma (un
+    `tools` que no es un objeto, o `"tools": {"trivy": "C:/trivy.exe"}` sin el `path`, no deben tumbar nada)."""
+    conf = overrides.get(herramienta.nombre) if isinstance(overrides, dict) else None
+    ruta = conf.get("path") if isinstance(conf, dict) else None
+    return ruta if isinstance(ruta, str) and ruta.strip() else None
 
 
 def detectar(herramienta, overrides=None, env=None, cwd=None):
@@ -147,9 +196,8 @@ def detectar(herramienta, overrides=None, env=None, cwd=None):
     `entorno_seguro`, se usa el entorno que esa función construye en una carpeta temporal. `cwd` es la carpeta desde
     la que se consulta.
     """
-    overrides = overrides or {}
-    conf = overrides.get(herramienta.nombre) or {}
-    ruta = conf.get("path") or shutil.which(herramienta.binario)
+    overrides = overrides if isinstance(overrides, dict) else {}
+    ruta = ruta_declarada(herramienta, overrides) or shutil.which(herramienta.binario)
     if not ruta:
         return Deteccion(False, None, None, "no encontrada en PATH")
     if herramienta.version_args is None:
@@ -187,7 +235,15 @@ def _matar_arbol(proc):
         pass
 
 
-def _ejecutar_a_fichero(args, timeout, cwd, env, salida):
+def _cancelado(cancelar):
+    """Resultado de la función `cancelar`; un fallo suyo cuenta como «no cancelar» (nunca tumba la ejecución)."""
+    try:
+        return bool(cancelar())
+    except Exception:
+        return False
+
+
+def _ejecutar_a_fichero(args, timeout, cwd, env, salida, cancelar=None):
     """Ejecución larga: stdout y stderr van al fichero `salida` (no se acumulan en memoria), el
     proceso corre en su propio grupo y, si se agota `timeout` o se pulsa Ctrl-C, se mata todo el
     árbol de procesos. Ctrl-C no propaga la excepción: devuelve `error="interrumpido"` para que
@@ -209,6 +265,9 @@ def _ejecutar_a_fichero(args, timeout, cwd, env, salida):
                     try:
                         return Resultado(proc.wait(timeout=min(0.5, restante)), "", "", False, None)
                     except subprocess.TimeoutExpired:
+                        if cancelar is not None and _cancelado(cancelar):
+                            _matar_arbol(proc)
+                            return Resultado(None, "", "", False, "cancelado")
                         continue
             except KeyboardInterrupt:
                 _matar_arbol(proc)
@@ -217,7 +276,7 @@ def _ejecutar_a_fichero(args, timeout, cwd, env, salida):
         return Resultado(None, "", "", False, f"{type(e).__name__}: {str(e)[:120]}")
 
 
-def ejecutar(args, *, timeout=600, cwd=None, env=None, entrada=None, salida=None):
+def ejecutar(args, *, timeout=600, cwd=None, env=None, entrada=None, salida=None, cancelar=None):
     """Ejecuta un proceso externo de forma segura y captura su salida.
 
     `args` es una lista (orden + argumentos); NUNCA se usa `shell=True`. Captura
@@ -227,17 +286,17 @@ def ejecutar(args, *, timeout=600, cwd=None, env=None, entrada=None, salida=None
 
     Con `salida` (ruta de un fichero) es una ejecución larga: la salida (stdout y stderr
     juntos) se escribe en ese fichero en lugar de capturarse, `Resultado.stdout` queda vacío,
-    y al agotarse `timeout` o con Ctrl-C se mata el árbol de procesos entero.
+    y al agotarse `timeout` o con Ctrl-C se mata el árbol de procesos entero. Sin `salida`,
+    al agotarse `timeout` también se mata el árbol entero (ver `_ejecutar_capturando`).
     """
     if salida is not None:
-        return _ejecutar_a_fichero(args, timeout, cwd, env, salida)
+        return _ejecutar_a_fichero(args, timeout, cwd, env, salida, cancelar)
     try:
-        proc = subprocess.run(
-            list(args), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, cwd=cwd, env=env, input=entrada)
-        return Resultado(proc.returncode, proc.stdout, proc.stderr, False, None)
+        codigo, stdout, stderr = _ejecutar_capturando(args, timeout, cwd=cwd, env=env, entrada=entrada,
+                                                      encoding="utf-8")
+        return Resultado(codigo, stdout or "", stderr or "", False, None)
     except subprocess.TimeoutExpired as e:
-        return Resultado(None, e.stdout or "", e.stderr or "", True, "timeout")
+        return Resultado(None, _a_texto(e.stdout), _a_texto(e.stderr), True, "timeout")
     except OSError as e:
         return Resultado(None, "", "", False, f"{type(e).__name__}: {str(e)[:120]}")
 
@@ -313,7 +372,7 @@ class ModuloHerramienta(Modulo):
                 f"version={det.version} < {self.herramienta.min_version}",
                 f"Actualiza {self.herramienta.nombre} a {self.herramienta.min_version} o superior.",
                 self.herramienta.refs))
-        # Primer hallazgo: trazabilidad (reproducibilidad para el TFG), sin secretos.
+        # Primer hallazgo: trazabilidad (reproducibilidad), sin secretos.
         h.insert(0, Hallazgo(
             self.nombre, f"{self.nombre}-VERSION",
             f"{self.herramienta.nombre} ejecutada",
@@ -328,8 +387,12 @@ class ModuloHerramienta(Modulo):
 
     def _timeout(self, objetivo, defecto=600):
         """Timeout en segundos para esta herramienta: `objetivo["tools"]
-        [nombre]['timeout']` si está declarado, si no `defecto`."""
+        [nombre]['timeout']` si está declarado y es un número positivo; si no, `defecto`."""
         try:
-            return objetivo["tools"][self.herramienta.nombre]["timeout"]
+            valor = objetivo["tools"][self.herramienta.nombre]["timeout"]
         except (KeyError, TypeError):
             return defecto
+        # Un valor que no es un número positivo («900» entre comillas, 0, true) haría fallar al módulo más tarde.
+        if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not 0 < valor < float("inf"):
+            return defecto
+        return valor

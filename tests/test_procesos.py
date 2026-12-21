@@ -187,3 +187,15 @@ def test_version_de_paquete_fuera_de_un_entorno_virtual(tmp_path):
     venv_falso(tmp_path)
     (tmp_path / "pyvenv.cfg").unlink()
     assert procesos.version_de_paquete(str(tmp_path / "bin" / "python"), "vllm") is None
+
+
+def test_leer_entorno_enmascara_credenciales_de_url_en_variables_no_secretas(tmp_path):
+    """Antes, `LLAMA_ARG_*`, `HTTP_PROXY`... se guardaban en claro aunque su valor llevara usuario:clave@ o ?token=."""
+    _proceso_falso(tmp_path, 9, environ=(b"HTTP_PROXY=http://usuario:clave123@proxy:3128\0"
+                                         b"HF_ENDPOINT=https://hf.example/x?token=abc123&a=1\0"
+                                         b"LLAMA_ARG_HOST=http://tokensolo@h\0LLAMA_ARG_PORT=8080\0"))
+    variables = {k: False for k in ("HTTP_PROXY", "HF_ENDPOINT", "LLAMA_ARG_HOST", "LLAMA_ARG_PORT")}
+    entorno = leer_entorno(9, variables, str(tmp_path))
+    volcado = repr(entorno)
+    assert "clave123" not in volcado and "abc123" not in volcado and "tokensolo" not in volcado
+    assert "proxy:3128" in entorno["HTTP_PROXY"] and entorno["LLAMA_ARG_PORT"] == "8080"

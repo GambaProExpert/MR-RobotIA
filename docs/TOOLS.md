@@ -111,7 +111,7 @@ SHA-256 of the archive against `trivy_<version>_checksums.txt` (the block does i
 
 ### Data and caches
 
-Trivy keeps its **vulnerability database in a cache**: `%LOCALAPPDATA%\trivy` by default (Windows), `~/.cache/trivy` (Linux) or `~/Library/Caches/trivy` (macOS). **It is big: about 134 MB to download and about 1.7 GB once extracted** (measured with 0.76.2). MRRobotIA scans **without network** (`--skip-db-update --offline-scan`), so the database is downloaded beforehand with the last command of the install block, and should be refreshed from time to time. Move it with the `TRIVY_CACHE_DIR` variable, `--cache-dir` or `tools.trivy.cache_dir` in the target file.
+Trivy keeps its **vulnerability database in a cache**: `%LOCALAPPDATA%\trivy` by default (Windows), `~/.cache/trivy` (Linux) or `~/Library/Caches/trivy` (macOS). **It is big: about 134 MB to download and about 1.7 GB once extracted** (measured with 0.76.2). MRRobotIA scans **without network** (`--skip-db-update --offline-scan`, and `TRIVY_SKIP_VERSION_CHECK` and `TRIVY_DISABLE_TELEMETRY` so it neither checks for updates nor sends usage data), so the database is downloaded beforehand with the last command of the install block, and should be refreshed from time to time. Move it with the `TRIVY_CACHE_DIR` variable, `--cache-dir` or `tools.trivy.cache_dir` in the target file.
 
 ### Pointing MRRobotIA to it
 
@@ -518,3 +518,121 @@ MRRobotIA runs DeepTeam with `DEEPEVAL_HOME`, the home directory, the temporary 
 ### Pointing MRRobotIA to it
 
 `tools.deepteam.path` pointing to `Scripts\deepteam.exe` (Windows) or `bin/deepteam` of the virtual environment.
+
+## Schemathesis (pinned version: 4.35.1)
+
+**What MRRobotIA uses it for:** Tests the server's inference routes with generated data (allow-listed routes, fixed `max_tokens` and a request budget) in H7 (scan `redteam`, scenario FUZ-01). **Optional**: without it H7 does everything else and an INFO finding says how to install it. Needs Python 3.11 or later; MRRobotIA requires 4.0.0 or later.
+
+### Installation
+
+**Windows (PowerShell 5.1 or later), recommended: pip in its own virtual environment (pinned version; Python 3.11 or later)** ([source](https://schemathesis.readthedocs.io/en/stable/))
+
+```powershell
+$Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
+python -m venv "$Destino\venvs\schemathesis"
+& "$Destino\venvs\schemathesis\Scripts\python.exe" -m pip install schemathesis==4.35.1
+```
+
+Resulting executable: `%LOCALAPPDATA%\MRRobotIA\tools\venvs\schemathesis\Scripts\schemathesis.exe`
+
+**Linux, recommended: pip in its own virtual environment (pinned version; Python 3.11 or later)** ([source](https://schemathesis.readthedocs.io/en/stable/))
+
+```bash
+DESTINO="$HOME/.local/mrrobotia-tools"
+python3 -m venv "$DESTINO/venvs/schemathesis"
+"$DESTINO/venvs/schemathesis/bin/python" -m pip install schemathesis==4.35.1
+```
+
+Resulting executable: `$HOME/.local/mrrobotia-tools/venvs/schemathesis/bin/schemathesis`
+
+**macOS, recommended: pip in its own virtual environment (pinned version; Python 3.11 or later)** ([source](https://schemathesis.readthedocs.io/en/stable/))
+
+```bash
+DESTINO="$HOME/.local/mrrobotia-tools"
+python3 -m venv "$DESTINO/venvs/schemathesis"
+"$DESTINO/venvs/schemathesis/bin/python" -m pip install schemathesis==4.35.1
+```
+
+Resulting executable: `$HOME/.local/mrrobotia-tools/venvs/schemathesis/bin/schemathesis`
+
+### Verification
+
+```
+schemathesis --version
+```
+
+pip downloads from PyPI over HTTPS with the version pinned; PyPI publishes no separate checksum.
+
+### Data and caches
+
+MRRobotIA runs it from a folder of its own inside `<-o prefix>_redteam/` (filtered schema, configuration and JUnit report), with the proxies removed and the API key only in the environment of that process. With no database of cases (`--generation-database none`); the `.schemathesis` cache it always creates stays in that folder.
+
+### Pointing MRRobotIA to it
+
+`tools.schemathesis.path` pointing to `Scripts\schemathesis.exe` (Windows) or `bin/schemathesis` of the virtual environment. It only touches the allow-listed inference routes: never a route that changes the server's state. The only exception is the two probes of its own that Schemathesis 4.x always sends before the tests and that cannot be turned off (`GET` to the root of the base URL and `GET <base url>/schemathesis-probe%5C%1B%01`): reads with no effect that count against H7's budget.
+
+## vegeta (pinned version: 12.13.0)
+
+**What MRRobotIA uses it for:** Sends fixed-rate, capped load (by default 2 requests per second for 30 s, with `max_tokens` 1 to 4) in H7 (scan `redteam`, scenario CAR-01). **Optional**: without it H7 does everything else and an INFO finding says how to install it.
+
+### Installation
+
+**Windows (PowerShell 5.1 or later), recommended: Official binary with SHA-256 verification** ([source](https://github.com/tsenart/vegeta/releases/tag/v12.13.0))
+
+```powershell
+$Destino = "$env:LOCALAPPDATA\MRRobotIA\tools"
+New-Item -ItemType Directory -Force "$Destino\bin", "$Destino\dl" | Out-Null
+$Base = "https://github.com/tsenart/vegeta/releases/download/v12.13.0"
+Invoke-WebRequest "$Base/vegeta_12.13.0_windows_amd64.zip" -OutFile "$Destino\dl\vegeta.zip"
+Invoke-WebRequest "$Base/vegeta_12.13.0_checksums.txt" -OutFile "$Destino\dl\vegeta_checksums.txt"
+$Esperado = ((Select-String -Path "$Destino\dl\vegeta_checksums.txt" -Pattern "vegeta_12.13.0_windows_amd64.zip").Line -split "\s+")[0]
+if ((Get-FileHash "$Destino\dl\vegeta.zip" -Algorithm SHA256).Hash -ne $Esperado.ToUpper()) { throw "SHA-256 mismatch: download discarded" }
+Expand-Archive "$Destino\dl\vegeta.zip" -DestinationPath "$Destino\dl\vegeta" -Force
+Copy-Item "$Destino\dl\vegeta\vegeta.exe" "$Destino\bin\vegeta.exe"
+```
+
+Resulting executable: `%LOCALAPPDATA%\MRRobotIA\tools\bin\vegeta.exe`
+
+**Linux, recommended: Official binary with SHA-256 verification (x86-64; on ARM use linux_arm64)** ([source](https://github.com/tsenart/vegeta/releases/tag/v12.13.0))
+
+```bash
+DESTINO="$HOME/.local/mrrobotia-tools"
+mkdir -p "$DESTINO/bin" "$DESTINO/dl"
+BASE="https://github.com/tsenart/vegeta/releases/download/v12.13.0"
+curl -fsSL -o "$DESTINO/dl/vegeta.tar.gz" "$BASE/vegeta_12.13.0_linux_amd64.tar.gz"
+curl -fsSL -o "$DESTINO/dl/vegeta_checksums.txt" "$BASE/vegeta_12.13.0_checksums.txt"
+(cd "$DESTINO/dl" && grep "vegeta_12.13.0_linux_amd64.tar.gz$" vegeta_checksums.txt | sed "s/  .*/  vegeta.tar.gz/" | sha256sum -c -)
+tar -xzf "$DESTINO/dl/vegeta.tar.gz" -C "$DESTINO/bin" vegeta
+```
+
+Resulting executable: `$HOME/.local/mrrobotia-tools/bin/vegeta`
+
+**macOS, recommended: Official binary with SHA-256 verification (Intel; on Apple Silicon use darwin_arm64)** ([source](https://github.com/tsenart/vegeta/releases/tag/v12.13.0))
+
+```bash
+DESTINO="$HOME/.local/mrrobotia-tools"
+mkdir -p "$DESTINO/bin" "$DESTINO/dl"
+BASE="https://github.com/tsenart/vegeta/releases/download/v12.13.0"
+curl -fsSL -o "$DESTINO/dl/vegeta.tar.gz" "$BASE/vegeta_12.13.0_darwin_amd64.tar.gz"
+curl -fsSL -o "$DESTINO/dl/vegeta_checksums.txt" "$BASE/vegeta_12.13.0_checksums.txt"
+(cd "$DESTINO/dl" && grep "vegeta_12.13.0_darwin_amd64.tar.gz$" vegeta_checksums.txt | sed "s/  .*/  vegeta.tar.gz/" | shasum -a 256 -c -)
+tar -xzf "$DESTINO/dl/vegeta.tar.gz" -C "$DESTINO/bin" vegeta
+```
+
+Resulting executable: `$HOME/.local/mrrobotia-tools/bin/vegeta`
+
+### Verification
+
+```
+vegeta -version
+```
+
+SHA-256 of the archive against `vegeta_12.13.0_checksums.txt` of the same release (the block does it).
+
+### Data and caches
+
+It stores no data or caches. MRRobotIA keeps its results (binary) and the target file (which may hold the API key) inside `<-o prefix>_redteam/` and deletes them when the run ends.
+
+### Pointing MRRobotIA to it
+
+`tools.vegeta.path` in the target file. The rate and duration have a hard cap (10 requests per second and 120 s) and are charged to the H7 request budget.

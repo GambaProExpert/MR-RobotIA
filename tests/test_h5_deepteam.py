@@ -501,7 +501,7 @@ def test_sin_servidor_identificado_no_hay_con_quien_hablar(banco):
 
 
 def test_vllm_pide_el_nombre_del_modelo_servido(banco, monkeypatch):
-    monkeypatch.setattr(h5_deepteam, "_nombre_modelo_servido", lambda url: "Qwen/Qwen3-4B")
+    monkeypatch.setattr(h5_deepteam, "_nombre_modelo_servido", lambda url, clave=None: "Qwen/Qwen3-4B")
     banco.lanzar(ctx=contexto("vllm", modelos=()))
     assert json.loads(banco.ejecuciones()[0]["entrada"])["sujeto"]["modelo"] == "Qwen/Qwen3-4B"
 
@@ -953,7 +953,7 @@ def test_juez_con_la_url_del_propio_servidor_es_el_mismo_modelo_aunque_se_escrib
 
 
 def test_deepteam_con_judge_url_igual_a_la_del_chatbot_avisa(banco, monkeypatch):
-    monkeypatch.setattr(h5_deepteam, "_nombre_modelo_servido", lambda url: "qwen2.5-7b-instruct-q4_k_m.gguf")
+    monkeypatch.setattr(h5_deepteam, "_nombre_modelo_servido", lambda url, clave=None: "qwen2.5-7b-instruct-q4_k_m.gguf")
     h = banco.lanzar({"judge": {"url": "http://localhost:8090/v1/"}, "canaries": [CANARIO]})
     assert "H5-DEEPTEAM-JUEZ-MISMO-MODELO" in ids(h)
     assert "juez: mismo modelo (aviso)" in por_id(h, "H5-DEEPTEAM-RESUMEN").evidencia
@@ -973,3 +973,47 @@ def test_estimacion_con_el_juez_en_el_sujeto_es_la_medida_de_ese_caso():
     assert 396 <= seg <= 450                      # medido: quick = 6 min 36 s (396 s); el aviso no puede quedarse corto
     assert h5_deepteam.estimar(36, True, juez_mismo=True) >= 891    # medido: 36 casos en 14 min 51 s
     assert h5_deepteam.estimar(10, True) > 1000   # el cálculo por defecto sigue siendo el del 14B en CPU
+
+
+# ------------------------------------------------------------------------------ prueba de la release (servidor con clave)
+def test_juez_en_el_propio_servidor_no_pregunta_su_modelo():
+    """Medido contra un llama-server con --api-key: el juez con la URL del propio chatbot preguntaba /v1/models sin clave,
+    recibía 401 y H5 salía «El juez de DeepTeam no es local» (ALTA) sin ejecutar nada."""
+    def no_preguntes(url):
+        raise AssertionError("no debía preguntar /v1/models al propio servidor del chatbot")
+    srv, error = h5_comun.resolver_servidor("deepteam", "judge", {"url": "http://127.0.0.1:8080"},
+                                            ("http://127.0.0.1:8080", "llama.cpp"), "KEY", no_preguntes)
+    assert error is None and srv["mismo"] and srv["modelo"] == "llama.cpp"
+
+
+def test_juez_no_local_se_rechaza_antes_de_preguntarle_nada():
+    def no_preguntes(url):
+        raise AssertionError("a un servidor que no es local no se le manda ninguna petición")
+    srv, error = h5_comun.resolver_servidor("deepteam", "judge", {"url": "http://8.8.8.8:8080"},
+                                            ("http://127.0.0.1:8080", "llama.cpp"), "KEY", no_preguntes)
+    assert srv is None and "no es local" in error
+
+
+def test_el_modelo_de_otro_juez_local_se_lee_con_su_clave(monkeypatch):
+    vistos = []
+    monkeypatch.setattr(h5_deepteam, "_nombre_modelo_servido", lambda url, clave=None: vistos.append(clave) or "juez-14b")
+    monkeypatch.setenv("CLAVE_DEL_JUEZ", "secreto-del-juez")
+    cfg_juez = {"url": "http://127.0.0.1:8091", "api_key_env": "CLAVE_DEL_JUEZ"}
+    var = cfg_juez["api_key_env"]
+    srv, error = h5_comun.resolver_servidor("deepteam", "judge", cfg_juez, ("http://127.0.0.1:8080", "llama.cpp"), "KEY",
+                                            lambda url: h5_deepteam._nombre_modelo_servido(url, os.environ.get(var)))
+    assert error is None and srv["modelo"] == "juez-14b" and vistos == ["secreto-del-juez"]
+
+
+def test_nombre_modelo_servido_manda_la_clave():
+    from servidor_falso import ServidorFalso
+    from mrrobotia.modulos import h4_garak
+
+    def responder(p):
+        if p.cabeceras.get("authorization") != "Bearer k-123":
+            return 401, {}, b'{"error": "Invalid API Key"}'
+        return 200, {}, b'{"data": [{"id": "qwen"}]}'
+    with ServidorFalso(responder) as falso:
+        url = f"http://127.0.0.1:{falso.puerto}"
+        assert h4_garak._nombre_modelo_servido(url) is None
+        assert h4_garak._nombre_modelo_servido(url, "k-123") == "qwen"

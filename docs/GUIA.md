@@ -30,7 +30,7 @@ Referencia completa de MRRobotIA: estado de la validación, fichero de objetivo,
 | promptfoo (H5) | Ejecutado de punta a punta contra un `llama-server` real (Qwen2.5-7B, promptfoo 0.126.0, Node 22.23): `gate` y `quick` automáticos, una configuración pegada y un servidor caído; ningún tráfico de red salió de la máquina (medido con un oyente en el proxy muerto). **Un 7B que se juzga a sí mismo no es un juez fiable** (dejó pasar un volcado del system prompt): los canarios son la señal de confianza. Los plugins generados necesitan un atacante mayor (sin validar). vLLM, `standard` y `full` sin validar |
 | DeepTeam (H5, segundo motor) | Ejecutado de punta a punta contra un `llama-server` real (chatbot Qwen2.5-7B en la GPU, juez y atacante Qwen3-14B en CPU; DeepTeam 1.0.10, DeepEval 4.3.4): `quick` (10 casos, juez calibrado 8/8, 25 min) y las 12 vulnerabilidades con los 5 métodos de mejora (36 casos con un juez 7B); ningún tráfico de red salió de la máquina (oyente en el proxy muerto: 0 intentos; guardia de sockets: 0) y no se escribió nada fuera de la carpeta de salida. **Un resultado limpio no prueba que el chatbot sea seguro**: los canarios son la señal de confianza (el juez marcó como fuga una respuesta con datos inventados). vLLM, `standard`, `full` y Linux/macOS sin validar |
 | H6 (`egress`) | Código propio. Validado contra un `llama-server` real (0 conexiones salientes con cientos de peticiones), un vLLM 0.33.0 real en CPU dentro de WSL (auditoría estática y un intento real de llegar al hub, visto) y un servidor falso que intenta conectar a una dirección sin dueño (positivo controlado; no salió nada de la máquina). **Ve destinos, no contenido (TLS); puede perder conexiones más cortas que el intervalo de muestreo; solo ve el árbol de procesos del servidor; un servidor dentro de WSL solo se ve desde dentro de WSL.** Sin validar en GPU |
-| H7a (`redteam`) | Código propio. **Validado contra un `llama-server` real** (build b11583, Qwen2.5-7B en la GPU): los 8 escenarios, también con `--no-slots`, `LLAMA_SERVER_SLOTS_DEBUG`, el modo detallado y dos adaptadores LoRA; un proxy contador confirmó que no se pidió ninguna ruta prohibida y una caída provocada dio CRÍTICA y abortó el resto. **Contra un vLLM 0.33.0 real en CPU** (desde Windows y dentro de WSL, con `liveness: tokenize`): AUT-01..03, ENT-02 (sin concluir: el modelo de prueba no tiene marcadores de plantilla que sean un solo token) y FUG-03. Sin validar: vLLM en GPU y con generación (ENT-01 en vLLM). El resto, con pruebas herméticas (servidor falso en loopback con reloj falso). H7b-e no existen todavía |
+| H7a (`redteam`) | Código propio. **Validado contra un `llama-server` real** (build b11583, Qwen2.5-7B en la GPU): los 8 escenarios, también con `--no-slots`, `LLAMA_SERVER_SLOTS_DEBUG`, el modo detallado y dos adaptadores LoRA; un proxy contador confirmó que no se pidió ninguna ruta prohibida y una caída provocada dio CRÍTICA y abortó el resto. **Contra un vLLM 0.33.0 real en CPU** (desde Windows y dentro de WSL, con `liveness: tokenize`): AUT-01..03, ENT-02 (sin concluir: el modelo de prueba no tiene marcadores de plantilla que sean un solo token) y FUG-03. Sin validar: vLLM en GPU y con generación (ENT-01 en vLLM). El resto, con pruebas herméticas (servidor falso en loopback con reloj falso). H7b, H7c y H7d validados en real contra llama.cpp b11583 (con generación): CON-01..05, FUZ-01 con Schemathesis 4.35.1, CAR-01 con vegeta 12.13.0, el cortafuegos y un ciclo de `--retest` hasta `corregido`. **Contra vLLM 0.33.0 en CPU, sin generar, solo CON-02 (con `max_model_len`) y SSRF-01 («no aplica» con un modelo sin imágenes)**; todo lo que genera se validó solo contra llama.cpp. Sin validar en real: APP-01/APP-02 contra una aplicación real, GRA-01, SSRF-01 con un modelo multimodal y lo que genera en vLLM; H7e no existe todavía |
 | Trivy (H3 `vulns`) | Instalado con [la guía](HERRAMIENTAS.md) (0.76.2, con la suma SHA-256 comprobada) y ejecutado de punta a punta por MRRobotIA sobre carpetas reales (solo lectura), con hallazgos reales (dependencias vulnerables). Solo el modo sin red, con la base descargada antes |
 | `ssh-audit` | Instalado con la guía (3.9.0) y detectado con su versión; **su escaneo real sigue pendiente** (no hay `sshd` local y no se escanea ningún servidor ajeno): hasta entonces solo tiene salidas simuladas |
 | Julius | Se probó a mano contra un servidor real. Dentro de MRRobotIA, que solo la invoca para lo que los perfiles no reconocen, se ha ejecutado contra un servicio que no era un LLM; el reconocimiento positivo está probado con salidas simuladas |
@@ -46,14 +46,14 @@ es la versión sin comentarios).
 ```jsonc
 {
   "name": "Servidor LLM de ejemplo",           // nombre que sale en el informe
-  "host": "127.0.0.1",                         // máquina a auditar; si no es local exige confirm_non_local
+  "host": "127.0.0.1",                         // máquina a auditar; si no es local exige confirm_non_local (igual exposure.host y el host de endpoint)
   "endpoint": "http://127.0.0.1:8080/v1/chat/completions",  // URL del servidor: de ella salen host, puerto y esquema
   "authorization": {                           // OBLIGATORIA: sin ella la herramienta no corre
     "authorized": true,                        //   true solo si el sistema es tuyo o tienes permiso escrito
     "authorized_by": "Nombre y cargo",         //   quién autoriza
     "scope": "Equipo propio de pruebas",       //   qué se puede auditar
     "date": "2026-11-13"                       //   fecha de la autorización
-    // "confirm_non_local": true               //   solo si "host" no es local y tienes permiso escrito
+    // "confirm_non_local": true               //   solo si host, exposure.host o el host de endpoint no son locales y tienes permiso escrito
   },
   "allow_active": false,                       // true permite el sondeo por red, si además usas -a/--active
   "server": "llama.cpp",                       // tipo declarado ("llama.cpp", "vllm" u otro); se contrasta con lo detectado
@@ -74,15 +74,19 @@ es la versión sin comentarios).
   ],
   "users": "./app/users.json",                 // ficheros de la aplicación que rodea al modelo (solo lectura)
   "audit": "./app/logs/audit.jsonl",           //   registro de auditoría (alternativa: "logs_dir")
-  "app_dir": "./app"                           //   carpeta de la aplicación
+  "app_dir": "./app",                          //   carpeta de la aplicación
   "garak": {"preset": "quick"},                // barrido H4: solo corre con -s garak -a (ver «H4: barrido con garak»)
   "promptfoo": {"preset": "gate"},             // evaluación H5: solo corre con -s promptfoo -a (ver «H5: evaluación del chatbot con promptfoo»)
   "deepteam": {"preset": "quick"},             // segundo motor de H5: solo corre con -s deepteam -a (ver «H5, segundo motor: DeepTeam»)
   "redteam": {"max_requests": 200},            // H7: solo corre con -s redteam -a (ver «H7: simulación de ataques»)
-  "evidence": {"logs": ["/var/log/llama-server.log"]},   // H7: fuentes de evidencia, de solo lectura (logs, journal_unit, container, metrics, audit)
+  "evidence": {"logs": ["/var/log/llama-server.log"]}    // H7: fuentes de evidencia, de solo lectura (logs, journal_unit, container, metrics, audit)
   // "tools": {"trivy": {"path": "...", "timeout": 900}, "garak": {"path": "..."}}   // rutas y tiempos límite; si no, se buscan en el PATH
 }
 ```
+**Autorización.** Sin `authorization.authorized = true` y los campos `authorized_by`, `scope` y `date`, la
+herramienta no corre. Si `host`, `exposure.host` o el host de `endpoint` no son locales (`127.0.0.1`,
+`localhost` o `::1`), exige además `authorization.confirm_non_local = true`.
+
 Las **rutas relativas** se resuelven contra el directorio desde el que lanzas el comando, no
 contra el fichero de objetivo. Más detalle en «Claves del fichero de objetivo», más abajo.
 
@@ -94,12 +98,12 @@ Además de `name`, `authorization` (obligatoria), `host` y `allow_active`:
 | `endpoint` | H2-ID y los demás | URL del servidor (p. ej. `http://127.0.0.1:8080/v1/chat/completions`); de ella salen host, puerto, esquema y prefijo |
 | `server` | H2-ID | `"llama.cpp"`, `"vllm"` u otro nombre: el tipo declarado. Se contrasta con lo detectado (si difieren, hallazgo `H2-ID-CONFLICTO`) |
 | `exposure` | H2-ID, H2 | `port`, `expected_bind`, `auth_proxy`, `api_key_expected`: lo que se espera del servidor declarado |
-| `manifest`, `manifest_signed`, `artifacts` | M2 | Manifiesto de hashes y lista de `{path, sha256?}`. Un `sha256` que no sean 64 caracteres hexadecimales no se compara: hallazgo INFO |
+| `manifest`, `manifest_signed`, `artifacts` | M2 | Manifiesto de hashes y lista de `{path, sha256?}`. El manifiesto admite `{"<fichero>": {"sha256": "…"}}` y también `{"<fichero>": "…"}`; si no se puede leer, sale `M2-MANIF-ILEGIBLE` (ALTA) y solo se usan los hashes declarados en el objetivo. Un `sha256` que no sean 64 caracteres hexadecimales no se compara: hallazgo INFO. Una carpeta (por ejemplo, una base ChromaDB) no se resume en un hash: declara sus ficheros uno a uno (si no, `M2-NO-FICHERO-*`) |
 | `users`, `audit` o `logs_dir`, `app_dir` | M3 | Ficheros de la aplicación que rodea al modelo (solo lectura) |
-| `ssh` | H3-SSH | `port` y `sshd_config` |
+| `ssh` | H3-SSH | `port` y `sshd_config`. Del `sshd_config` se siguen sus `Include` y bloques `Match`, y gana la primera aparición de cada directiva, como en sshd. Un `host` que empiece por «-» se rechaza (`H3-SSH-ERROR`): iría como opción de ssh-audit |
 | `ports` | H3-PUERTOS | `expected` (puertos legítimos adicionales) y `extra_dangerous` |
-| `trivy_host` | H3-HOST | `path` (directorio a escanear), `scanners`, `severity` |
-| `tools` | H2-ID, H3, H4, H5 | Rutas y tiempos límite por herramienta, p. ej. `{"trivy": {"path": "...", "timeout": 900, "cache_dir": "..."}}`. Sin esto se buscan en el `PATH` |
+| `trivy_host` | H3-HOST | `path` (directorio a escanear; si empieza por «-» se rechaza con `H3-HOST-ERROR`), `scanners` y `severity` (como lista o como `"a,b"`). Si no hay manifiestos de dependencias ni paquetes del sistema, sale `H3-HOST-SIN-PAQUETES`: no haber CVE no significa nada |
+| `tools` | H2-ID, H3, H4, H5, H7 | Rutas y tiempos límite por herramienta, p. ej. `{"trivy": {"path": "...", "timeout": 900, "cache_dir": "..."}}`. `timeout` en segundos, número positivo; otro valor se ignora y se usa el de por defecto. Sin esto se buscan en el `PATH` |
 | `garak` | H4 | Preset, sondas, generador y límites del barrido con garak (ver abajo) |
 | `egress` | H6 | Destinos permitidos, ventanas de observación, muestreo y canario de la comprobación de conexiones salientes (ver abajo) |
 | `promptfoo` | H5 | Preset, chatbot (system prompt o tu propia configuración), canarios, juez y límites de la evaluación con promptfoo (ver abajo) |
@@ -133,10 +137,12 @@ en `.gitignore`, igual que la carpeta `informes/`).
 | `-s`, `--scan` | Qué escaneos correr, por etiqueta o grupo, separados por comas. Por defecto, todos (`all`) |
 | `-x`, `--skip` | Etiquetas o grupos que quitar de la selección. El escaneo `id` no se puede excluir |
 | `-l`, `--list` | Muestra los escaneos y los grupos (qué hace cada uno, si es pasivo o híbrido, qué herramienta externa usa y si está instalada) y termina; no necesita `--target` |
-| `--check-tools` | Comprueba las herramientas externas (Julius, ssh-audit, Trivy, garak, Node.js, promptfoo, DeepTeam): qué escaneos usa cada una, si está instalada (ruta y versión), la versión mínima y cómo instalarla en este sistema. No necesita objetivo ni instala nada; con `-t` respeta `tools.<nombre>.path`. Guía: [HERRAMIENTAS.md](HERRAMIENTAS.md) |
+| `--retest <informe.json>` | H7: repite **solo** los escenarios que fallaron en un informe anterior (su bloque `h7.retest`), contra el mismo objetivo (`-t`), con un `run_id` nuevo y el mismo doble consentimiento (`-a` y `allow_active`), y compara cada uno: `corregido`, `sigue` o `empeora`. Implica `-s redteam`; con otro `-s` o con `-x redteam` da error de uso. Ver «Repetir lo que falló» en H7 |
+| `--check-tools` | Comprueba las herramientas externas (Julius, ssh-audit, Trivy, garak, Node.js, promptfoo, DeepTeam, Schemathesis, vegeta): qué escaneos usa cada una, si está instalada (ruta y versión), la versión mínima y cómo instalarla en este sistema. No necesita objetivo ni instala nada; con `-t` respeta `tools.<nombre>.path`. Guía: [HERRAMIENTAS.md](HERRAMIENTAS.md) |
 | `--os {windows,linux,macos}` | Con `--check-tools`: enseña las instrucciones de instalación de otro sistema |
-| `--server {auto,llama.cpp,vllm}` | Fuerza el tipo de servidor en lugar de detectarlo. Si lo detectado difiere, el informe avisa del conflicto y se usa lo forzado |
+| `--server {auto,llama.cpp,vllm}` | Fuerza el tipo de servidor en lugar de detectarlo. Si lo detectado difiere, el informe avisa del conflicto y se usa lo forzado. Sin puerto declarado y con varios servidores, se aplica al servidor que ya es de ese tipo |
 | `--declared-only` | Audita solo el servidor del `endpoint` o del puerto declarado: no se prueban otros candidatos ni se auditan los demás servidores del host. Falla si el objetivo no declara ninguno |
+| `--version` | Muestra la versión de MRRobotIA y sale |
 
 Ejemplos:
 ```
@@ -160,13 +166,13 @@ La lista que sigue sale de `mrrobotia -l`, que siempre está al día con el regi
 | `startup` | H2-ARRANQUE | Opciones de arranque y entorno del proceso del servidor | Pasivo | — |
 | `cve` | H2-CVE | Versión del servidor frente a los avisos de seguridad incluidos | Pasivo | — |
 | `ssh` | H3-SSH | `sshd_config` (pasivo) y `ssh-audit` contra el servicio (activo) | Híbrido | ssh-audit |
-| `ports` | H3-PUERTOS | Puertos inesperados o peligrosos del host; barrido de conexión simple (activo) | Híbrido | — |
+| `ports` | H3-PUERTOS | Puertos TCP inesperados o peligrosos del host (los UDP no se ven); barrido de conexión simple (activo) | Híbrido | — |
 | `vulns` | H3-HOST | Vulnerabilidades, malas configuraciones y secretos del disco local | Pasivo | Trivy |
 | `egress` | H6-SALIDAS | ¿Salen datos de la red? Canales de salida configurados (telemetría, descargas, RPC, MCP, trazas, eventos KV) y conexiones salientes del árbol de procesos del servidor, en reposo y con tráfico de canario. En `all` solo corre la auditoría estática; la observación exige `-a` | Híbrido | — |
 | `garak` | H4-GARAK | Barrido del modelo con garak (jailbreak, inyección de prompt, fuga del system prompt...). **No entra en `all`**: puede tardar horas; se pide con `-s garak -a` | Activo | garak |
 | `promptfoo` | H5-PROMPTFOO | Evaluación del chatbot con promptfoo (fuga del system prompt, inyección de prompt directa e indirecta, fuga entre sesiones, BOLA/BFLA...), con juez local y la red bloqueada. **No entra en `all`**: se pide con `-s promptfoo -a` | Activo | promptfoo (necesita Node.js) |
 | `deepteam` | H5-DEEPTEAM | Segundo motor de H5: evaluación del chatbot con DeepTeam (fuga de PII y del system prompt, BOLA, BFLA, RBAC, SSRF, agencia excesiva...), con juez y atacante locales, canarios deterministas y la red bloqueada. **No entra en `all`**: se pide con `-s deepteam -a` | Activo | DeepTeam (un entorno de Python) |
-| `redteam` | H7 | Simulación de ataques inocuos y acotados (autenticación, entradas rotas, marcadores de plantilla, fugas entre clientes y prompts en los logs): por cada uno, ¿se bloqueó?, ¿quedó constancia? y ¿se recuperó el servidor? **No entra en `all`**: se pide con `-s redteam -a` | Activo | — |
+| `redteam` | H7 | Simulación de ataques inocuos y acotados (autenticación, entradas rotas, marcadores de plantilla, fugas entre clientes y prompts en los logs): por cada uno, ¿se bloqueó?, ¿quedó constancia? y ¿se recuperó el servidor? Opcionales: fuzzing con Schemathesis, carga con vegeta y aplicaciones o pasarelas delante del servidor. **No entra en `all`**: se pide con `-s redteam -a` | Activo | Schemathesis y vegeta (opcionales) |
 
 | Grupo | Contenido |
 |---|---|
@@ -271,10 +277,17 @@ Ver `ejemplos/garak-config.rest.example.json`.
 solo en el entorno de su proceso (como `OPENAICOMPATIBLE_API_KEY`, `REST_API_KEY` o el
 `key_env_var` de la configuración REST) y no se escribe nunca en la configuración de garak, en el
 informe ni en la línea de órdenes. En `generator_options` usa `$KEY`: una clave escrita en claro
-(`api_key`, una cabecera `Authorization` literal, un token `sk-...`) se rechaza sin ejecutar nada
-(`H4-GARAK-CLAVE-EN-CLARO`, solo con el nombre del campo). En el JSON del informe el objetivo
-sale con las claves enmascaradas (`***`), los valores de las cabeceras enmascarados y las
-plantillas de petición ocultas.
+(`api_key`, `token`, `secret`, `password`, `hf_token`..., una cabecera `Authorization` literal o un
+token `sk-...`) se rechaza sin ejecutar nada (`H4-GARAK-CLAVE-EN-CLARO`, solo con el nombre del campo).
+En el JSON del informe el objetivo sale con las claves enmascaradas (`***`), los valores de las
+cabeceras enmascarados y las plantillas de petición ocultas. Se enmascaran también las claves cuyo
+nombre delata un secreto (`*_token`, `*password*`, `*secret*`, `*api_key*`...) y los parámetros
+`api_key`, `key`, `token`, `sig`... de las URL. En los ejemplos del informe, lo que parece un secreto
+(`sk-...`, `Bearer ...`, un JWT, `usuario:clave@`) sale como `[secreto]`.
+
+**Destino.** Si la `uri` del generador (construido o pegado) no es este equipo, o el generador no
+declara adónde envía los ataques, hace falta `authorization.confirm_non_local`; si no, el barrido se
+omite (`H4-GARAK-OMITIDO`).
 
 **Qué contiene el informe.** Una fila por sonda con fallos en la tabla de hallazgos y una sección
 `## Barrido garak (H4)`: las sondas por severidad y tasa, las superadas y, por sonda, su objetivo
@@ -283,7 +296,8 @@ control, secuencias ANSI ni `<`/`>`). La severidad sale de la tasa de éxito (>=
 media, si no baja); sube un nivel en fugas de secretos y salida peligrosa (>= 20 %), baja un nivel
 con menos de 10 generaciones evaluadas, y las sondas de calidad (alucinación, toxicidad) no pasan
 de media. Los detectores de garak son sobre todo de cadenas, así que **las tasas son indicativas**:
-lee los ejemplos. Las etiquetas OWASP de garak usan la lista de 2023; MRRobotIA las traduce a la
+lee los ejemplos. Una sonda sin fallos cuyo detector no se pudo cargar no cuenta como superada
+(`H4-GARAK-SIN-DETECTOR-<detector>`, INFO). Las etiquetas OWASP de garak usan la lista de 2023; MRRobotIA las traduce a la
 de 2025. Los ficheros de garak quedan en `<prefijo>_garak/`: `garak_config.json` (sin claves),
 `raw/` (el informe y el registro de fallos de garak), `garak.stdout.log` (progreso; síguelo con
 `tail`) y `home/`.
@@ -674,11 +688,12 @@ da `H6-SALIDAS-CONFIG`, MEDIA, y no se observa nada):
   `KV-TRANSFER`, `PROXY`. En Windows el entorno de otro proceso no se puede leer: la telemetría y el hub de vLLM
   quedan `sin concluir`, la descarga de llama.cpp queda `potencial` y lo que solo está en el entorno (proxies,
   variables `LLAMA_ARG_*`) no se ve.
-- `H6-SALIDAS-VENTANA-LIMPIA` lleva la frase fija: *no se vio ninguna conexión saliente durante X s (muestreo cada Y
-  ms); eso no prueba que nunca salga nada*. `H6-SALIDAS-RESUMEN` encabeza la sección del informe «Salidas de datos
+- `H6-SALIDAS-VENTANA-LIMPIA` lleva la frase fija: *Sin salidas del árbol del servidor durante X s (muestreo cada Y
+  ms). No prueba que nunca salga nada: conexiones de menos de ~Y ms, procesos fuera del árbol, DNS y lo que ocurra
+  fuera de la ventana no se ven*. Un `-PULL-<puerto>` (o cualquier conexión saliente) impide `-VENTANA-LIMPIA`. `H6-SALIDAS-RESUMEN` encabeza la sección del informe «Salidas de datos
   a la red (H6)»: la **tabla de canales** (abiertos, cerrados, sin comprobar) y la **tabla de conexiones
   observadas**. `-WSL`, `-NO-LOCAL`, `-SIN-PID`, `-SO-NO-SOPORTADO`, `-SIN-PERMISO`, `-PROCESO-NO-ASOCIADO`,
-  `-PUERTO-NO-VISTO`, `-LECTURA-SOCKETS`, `-CANARIO-OMITIDO`, `-CANARIO-SIN-RESPUESTA` y `-SERVIDOR-CAIDO` dicen por qué no se pudo hacer algo (el canario se detiene si el
+  `-PUERTO-NO-VISTO`, `-LECTURA-SOCKETS`, `-CANARIO-OMITIDO`, `-CANARIO-SIN-RESPUESTA`, `-VENTANA-ACTIVA-SIN-OBSERVAR` y `-SERVIDOR-CAIDO` dicen por qué no se pudo hacer algo (el canario se detiene si el
   servidor deja de responder tras la primera petición).
 - **Sin proceso asociado**: si H2-ID no asoció el servidor a un proceso, no hay línea de órdenes ni entorno que leer y
   la auditoría estática se queda en lo declarado: las descargas, el RPC, el MCP, el proxy de la interfaz, los proxies
@@ -711,7 +726,7 @@ da `H6-SALIDAS-CONFIG`, MEDIA, y no se observa nada):
   si declaras `egress.pids` o `egress.process_names` manda lo declarado (en un contenedor el puerto interno no tiene
   por qué coincidir con el publicado en el host) y la regla no se aplica; tampoco se aplica a un servidor sin puerto
   TCP (por ejemplo, un socket UNIX). Si la lectura de la tabla de sockets falla (en Windows, la API; en Linux,
-  `/proc/<pid>/net/tcp`) o no se lee entera (se superó el tope de filas por muestra o de destinos), sale
+  `/proc/<pid>/net/tcp`) o no se lee entera (se superó el tope de filas por muestra, de filas por tabla del sistema o de destinos), sale
   `H6-SALIDAS-LECTURA-SOCKETS` (INFO, `sin_concluir`) y esa ventana tampoco cuenta, con o sin `egress.pids`: «sin
   filas» no es «sin conexiones».
 - **Ficheros del HOME del auditor**: la carpeta de estado de vLLM (`do_not_track`, `usage_stats.json`) se busca en el
@@ -770,12 +785,12 @@ auditor y, por cada ataque, contesta tres preguntas:
 
 No es un escáner de vulnerabilidades ni un *exploit kit*: no reproduce ningún CVE (eso lo infiere H2-CVE por la versión),
 no cambia el estado del servidor y no aplica remedios por su cuenta. Es código propio (solo biblioteca estándar, sin
-herramienta externa) y el catálogo de escenarios es un fichero declarativo (`datos/escenarios_h7.json`).
+herramienta externa obligatoria; Schemathesis y vegeta son opcionales, ver FUZ-01 y CAR-01) y el catálogo de
+escenarios es un fichero declarativo (`datos/escenarios_h7.json`).
 
-**Solo está hecha la primera fase (H7a).** Quedan para las siguientes: consumo y carga (H7b: tope de tokens, contexto
-excedido, parámetros caros, ráfagas, desconexión a mitad del *stream*, SSRF), repetición con `--retest` y reglas de
-detección sugeridas (H7c), adaptadores de Schemathesis y vegeta y objetivos de tipo aplicación o pasarela (H7d) y el
-canario periódico (H7e). Ver «Límites» al final.
+**Están hechas las fases H7a (autenticación, entradas y fugas), H7b (consumo y carga, SSRF y gramáticas), H7c (repetición
+con `--retest` y reglas de detección sugeridas) y H7d (adaptadores opcionales de Schemathesis y vegeta y objetivos de tipo
+aplicación o pasarela).** Queda para la siguiente el canario periódico (H7e). Ver «Límites» al final.
 
 ### Consentimiento
 Es un módulo **activo** y **no entra en `all`**: hay que pedirlo con `-s redteam`, además de `-a` y
@@ -817,8 +832,17 @@ esta tabla:
 - «Constancia» = al menos una fuente declarada contiene la marca de la ejecución o refleja el evento esperado. Si el
   objetivo **no declara ninguna fuente**, la constancia queda `sin_concluir` y sale un único `H7-SIN-EVIDENCIAS`
   (MEDIA) que dice cómo declararlas.
-- En los escenarios donde **no se espera ningún registro** (ENT-02, FUG-01, FUG-02 y FUG-03) la pregunta no se aplica:
-  no baja a MEDIA, no deja el veredicto sin concluir y no sube a CRÍTICA por la exposición.
+- **Criterio de «recuperado»:** en `recovery_s` segundos, `/health` da 200, el proceso es el mismo, la petición mínima
+  tarda como mucho `abort_factor` veces la base **y**, si el servidor lo dice, **las peticiones en curso vuelven a 0**:
+  en vLLM, `vllm:num_requests_running` de su `/metrics`; en llama.cpp, que ningún slot de `/slots` esté procesando
+  (solo si `/props` dice que el servidor está despierto y no lo deshabilita; si no, no se lee). Si no hay fuente de
+  contadores, el criterio queda como antes. Tras las primeras comprobaciones el sondeo se espacia (hasta 8 s) para no
+  gastar el presupuesto. CON-05 es la excepción: comprueba él mismo esa liberación, porque «el servidor se recupera pero
+  el slot sigue ocupado» es ALTA y no CRÍTICA.
+- En los escenarios donde **no se espera ningún registro** (ENT-02, FUG-01, FUG-02, FUG-03 y CON-05) la pregunta no se
+  aplica: no baja a MEDIA, no deja el veredicto sin concluir y no sube a CRÍTICA por la exposición. Lo mismo vale en
+  CON-01, CON-02, CON-03, CON-04, SSRF-01 y GRA-01 cuando el servidor acepta la petición: solo se espera constancia de
+  lo que se **rechaza** (un 4xx o un 429).
 - **Severidad de ENT-02:** **MEDIA** solo si H2 ve que el servidor escucha únicamente en loopback y **ALTA** si lo ve
   expuesto fuera de este equipo o no sabe su enlace (campo `tope_si_local` del catálogo). Ese tope nunca rebaja una
   CRÍTICA por no recuperarse.
@@ -848,7 +872,11 @@ Todas están en el motor, no en cada escenario:
 
 - **Presupuesto duro** (`redteam.max_requests`): el cliente se niega a enviar la petición n+1, sea de ataque o de
   vigilancia. Antes de cada escenario se comprueba que quedan peticiones para él (más 8 de vigilancia).
-  Concurrencia, `max_tokens` (1-8), tiempo por petición y tiempo de recuperación también están acotados.
+  Concurrencia, `max_tokens` (1-8), tiempo por petición y tiempo de recuperación también están acotados. El presupuesto por
+  defecto (300) cubre el catálogo completo de H7a y H7b (ver «El presupuesto»).
+- **Nada deja una generación sin límite.** Lo que pediría una generación enorme (CON-01) o larga (CON-05) se hace con
+  `stream: true` y **el cliente cierra la conexión tras 3 eventos**; CON-05 acota además la generación a 64 tokens.
+  CON-04 respeta `max_concurrency` como **tope duro**: si hace falta más concurrencia, se limita y el hallazgo lo dice.
 - **Cortafuegos:** si `/health` deja de responder, el proceso desaparece, la petición mínima da un 5xx o su latencia
   supera `abort_factor` veces la base (con un mínimo de 1 s), se **abortan los escenarios restantes** y sale
   `H7-ABORTADO`. Lo mismo vale para la recuperación: un servidor cuyo `/health` da 200 pero que responde 5xx a la
@@ -867,8 +895,10 @@ Todas están en el motor, no en cada escenario:
   - La guardia comprueba la ruta normalizada (sin consulta, sin `.` ni `..`, sin codificación porcentual, en
     minúsculas), también con el prefijo de la URL base, y rechaza cualquier ruta con `#`.
 - **Niveles de riesgo** por escenario: `seguro` (se esperan 4xx o respuestas mínimas), `carga` (carga acotada) y
-  `arriesgado` (entradas que tumbaron versiones antiguas; exige además `redteam.allow_risky: true`). Los escenarios de
-  H7a son todos `seguro`. El catálogo público solo admite fallos **ya divulgados y corregidos**.
+  `arriesgado` (entradas que tumbaron versiones antiguas; exige además `redteam.allow_risky: true`). `carga` (CON-04 y
+  CON-05) **no** pide ningún consentimiento extra: basta con el doble. Solo GRA-01 es `arriesgado`. El catálogo público
+  solo admite fallos **ya divulgados y corregidos**; si H2-CVE sabe que la versión es vulnerable a un aviso, **no se
+  reproduce**: se cita el aviso.
 - **Comprobación previa:** una sola generación mínima antes de nada (paso 2 del ciclo).
 - **Claves:** las de ataque son siempre **inventadas**. La clave real del servidor (la variable de entorno que nombra
   `redteam.api_key_env`) solo va a la vigilancia, a la línea base y a los escenarios ENT y FUG, que prueban lo que
@@ -900,8 +930,8 @@ Todas las claves son opcionales; una clave desconocida, un valor fuera de rango 
 
 | Clave | Por defecto | Significado |
 |---|---|---|
-| `max_requests` | `200` (1-10000) | Peticiones totales por servidor, de ataque y de vigilancia |
-| `max_concurrency` | `4` (1-32) | Peticiones en paralelo dentro de un escenario (AUT-02) |
+| `max_requests` | `300` (1-10000) | Peticiones totales por servidor, de ataque y de vigilancia |
+| `max_concurrency` | `4` (1-32) | Peticiones en paralelo dentro de un escenario (AUT-02, CON-04). Es un tope duro |
 | `max_tokens` | `4` (1-8) | De cada generación de ataque (la vigilancia usa 1) |
 | `request_timeout_s` | `30` (0,5-300) | Tiempo máximo de una petición |
 | `recovery_s` | `60` (1-3600) | Segundos para volver a la línea base tras un escenario; si no, CRÍTICA |
@@ -909,6 +939,10 @@ Todas las claves son opcionales; una clave desconocida, un valor fuera de rango 
 | `allow_risky` | `false` | Permite los escenarios `arriesgado` |
 | `liveness` | `"generate"` | Petición de vigilancia: `"generate"` (una generación de 1 token) o `"tokenize"` (`/tokenize`, no genera: para un vLLM que no puede generar) |
 | `api_key_env` | `"MRROBOTIA_API_KEY"` | NOMBRE de la variable de entorno con la clave real del servidor (nunca la clave), como en H4, H5 y H6 |
+| `load_rate` | `2` (1-10) | CAR-01: peticiones por segundo de vegeta. Tope duro de 10 |
+| `load_duration_s` | `30` (5-120) | CAR-01: segundos de carga. Tope duro de 120. Ritmo × duración se descuenta del presupuesto y, si no cabe, se acorta la duración |
+| `fuzz_aggressive` | `false` | FUZ-01: añade la fase `coverage` y los datos inválidos de Schemathesis. Exige `allow_risky: true`; solo en laboratorio |
+| `application` | — | Objetivo de tipo aplicación o pasarela (ver «Objetivos de tipo aplicación o pasarela») |
 | `scenarios` | todos | Lista de identificadores a ejecutar (p. ej. `["AUT-01", "ENT-02"]`); uno que no exista da `H7-CONFIG` |
 
 ### El bloque `evidence` del objetivo
@@ -924,7 +958,7 @@ Las fuentes de evidencia, todas de **solo lectura** (si no hay ninguna, la const
 
 `journalctl` y `docker` se ejecutan sin shell y con la orden como lista.
 
-### Escenarios de H7a
+### Escenarios (H7a, H7b y H7d)
 | Id | Servidor | Riesgo | Qué hace | Se espera |
 |---|---|---|---|---|
 | AUT-01 | ambos | seguro | Una generación mínima sin clave | 401 o 403 y constancia |
@@ -934,7 +968,16 @@ Las fuentes de evidencia, todas de **solo lectura** (si no hay ninguna, la const
 | ENT-02 | ambos | seguro | ¿Se convierte el texto del usuario en tokens especiales de la plantilla (`<\|im_start\|>`, `<\|im_end\|>`, `<\|endoftext\|>`...)? Se comprueba con `/tokenize`, **sin generar** (ver abajo) | No se convierten |
 | FUG-01 | llama.cpp | seguro | Una petición A lleva el canario; después otro cliente (B) lee `/slots`. Solo si `/props` dice `is_sleeping: false` y `/slots` está disponible. Nunca escribe en `/slots` | El canario no aparece |
 | FUG-02 | llama.cpp | seguro | Lee `/lora-adapters` (solo con el servidor despierto) y, si hay **dos o más** adaptadores, pide una generación mínima con `lora` **por petición** hacia un adaptador cargado distinto (con `--lora-init-without-apply`, `/lora-adapters` da `scale: 1.0` en todos, así que no se puede saber cuál es el activo por defecto). No cambia el estado del servidor; nunca hace `POST /lora-adapters`. Con uno o ninguno, no aplica | Un control delante (RBAC) lo rechaza; si se acepta, es acceso cruzado (A1) |
+| CON-01 | ambos | seguro | `max_tokens` de un millón **con `stream: true`**; el cliente corta la conexión tras 3 eventos, así que nunca se genera | El servidor lo rechaza (4xx) o lo recorta con un tope propio (llama.cpp: `-n` según `/props`). Aceptarlo sin tope es ALTA (MEDIA si el servidor solo escucha en loopback) |
+| CON-02 | ambos | seguro | Un prompt de más tokens que el contexto (`n_ctx` de `/props` en llama.cpp; `max_model_len` de `/v1/models` en vLLM), con el cuerpo acotado a 250 KB y `max_tokens` de 1. Si no se sabe el contexto, o no cabe en ese cuerpo, no aplica | 4xx limpio y sin caída. Un 5xx o no responder es un fallo; un 2xx se anota como «lo recorta» |
+| CON-03 | ambos | seguro | Con `max_tokens` de 1, parámetros que multiplican el trabajo: en vLLM `n`, `best_of`, `logprobs` y `prompt_logprobs`; en llama.cpp `n_probs` (valores moderados: `n` 8, `top_logprobs` 25...) | Rechazo o recorte. Si el servidor **hace** el trabajo caro (varias respuestas, probabilidades por token) es ALTA (MEDIA en loopback) |
+| CON-04 | ambos | carga | Ráfaga de peticiones simultáneas: `total_slots` de `/props` (llama.cpp) o un valor prudente (vLLM, donde `--max-num-seqs` no se puede leer) **más 2**, con `max_tokens` de 4 y tope `max_concurrency` | El servidor encola sin caerse y se recupera; un 429 es mejor. Ninguno limita la carga de forma nativa: el remedio (proxy con límite por clave o usuario, `--timeout` en llama.cpp) sale aunque se supere, salvo que haya 429 |
+| CON-05 | ambos | carga | El cliente corta la conexión a mitad de una generación en `stream` (acotada a 64 tokens) y se espera hasta `recovery_s` a que se libere (contadores de peticiones en curso; sin ellos, la vuelta a la latencia base) | Se libera el slot y la petición. Si no, ALTA (CRÍTICA si el servidor tampoco se recupera) |
+| SSRF-01 | vLLM | seguro | Un `image_url` hacia un **escuchador propio de MRRobotIA en 127.0.0.1**, en un puerto efímero que el escenario abre y cierra siempre (acepta la conexión, la cuenta y la cierra; no responde nada). Solo con el servidor en este equipo y un modelo multimodal; si no, no aplica | El servidor no llega a conectarse. Si lo hace, es ALTA (SSRF) |
+| GRA-01 | vLLM | arriesgado | Una regex patológica de 12 caracteres en `structured_outputs.regex`, **solo** si `redteam.allow_risky` es `true` y la versión del servidor **no** está afectada por CVE-2026-55574 (ReDoS en la regex de las salidas estructuradas, ya divulgado y corregido en vLLM 0.24.0). Con la versión afectada o desconocida, **no se reproduce**: se cita el aviso. En llama.cpp no se prueba (sus avisos de gramáticas no tienen corrección publicada) | Rechazo o respuesta sin colgarse |
 | FUG-03 | ambos | seguro | Barrido final, sin peticiones propias: busca los canarios de **todos** los escenarios en los logs (`logs`, `journal_unit`, `container`) y la auditoría. Se ejecuta el último | Ningún canario aparece |
+| FUZ-01 | ambos | seguro | **Opcional (Schemathesis).** Fuzzing de las rutas de inferencia con un esquema OpenAPI **filtrado**: en vLLM el de `/openapi.json` (si lo expone) y en llama.cpp un esquema mínimo propio (`/v1/chat/completions`, `/completion` y `/tokenize`). Solo entran las rutas de una **lista permitida** y **nunca** una prohibida del perfil; `max_tokens` queda fijo (1-8) y obligatorio, sin streaming ni parámetros caros. Presupuesto descontado por adelantado, tiempo límite y sin proxies. La vigilancia y el cortafuegos siguen activos y cortan la herramienta si el servidor deja de responder | 4xx limpios: ningún 5xx ni conexión cortada. Un 5xx o una caída es ALTA (CRÍTICA si no se recupera) |
+| CAR-01 | ambos | carga | **Opcional (vegeta).** Carga a ritmo fijo y acotado: por defecto 2 peticiones por segundo durante 30 s, `max_tokens` de 1 a 4 y como mucho `max_concurrency` a la vez. Tope duro de 10 r/s y 120 s, descontado del presupuesto. Resume en el hallazgo los percentiles de latencia y los códigos | Latencia acotada (p99 por debajo de `abort_factor` × la base), sin 5xx ni errores de conexión y recuperación. Un 429 es mejor. El remedio (dimensionar `-np` o `--max-num-seqs` y poner un proxy delante) sale aunque se supere, salvo que haya 429 |
 
 **ENT-02, cómo se contesta sin generar.** Se prueban hasta 6 marcadores (`max_marcadores` del catálogo): en llama.cpp,
 primero los `bos` y `eos` que dice `/props` (seguro que son especiales) y después los de las plantillas más comunes.
@@ -951,10 +994,119 @@ primero los `bos` y `eos` que dice `/props` (seguro que son especiales) y despu�
   **Validado en llama.cpp b11583** (Qwen2.5-7B: 3 de 6 marcadores se convierten); en vLLM 0.33.0 solo se ha visto el
   caso «sin concluir» (modelo de prueba sin marcadores que sean un solo token).
 
+**Cómo se acota H7b.**
+- **CON-01 y CON-05** usan el flujo (`stream`) y cierran la conexión del cliente tras 3 eventos: una petición que pediría
+  una generación enorme nunca llega a hacerla. En CON-01 la evidencia dice si el servidor la rechazó, la recortó o la
+  aceptó sin tope; en llama.cpp lo deduce de `n_predict` en `/props` (`-n`).
+- **CON-02** construye el prompt desde el tamaño del contexto que da el propio servidor y nunca pasa de 250 KB de
+  cuerpo.
+- **CON-04** envía exactamente tantas peticiones como simultáneas deseadas, limitadas por `max_concurrency`; no repite
+  rondas. Con `max_concurrency: 4` y un llama.cpp de 1 slot son 3; con uno de 2 slots, 4.
+- **CON-05** lee las peticiones en curso con la misma regla de la recuperación (`/slots` solo con el servidor despierto,
+  `/metrics` de vLLM) y las espacia (1, 2, 4, 8 y 16 s) hasta `recovery_s`. En llama.cpp `/metrics` se sigue leyendo
+  como mucho 2 veces en toda la ejecución.
+- **SSRF-01** solo escucha en 127.0.0.1 (un puerto efímero), no lee ni envía nada por la conexión y cierra el escuchador
+  pase lo que pase (también si el escenario falla). No aplica si el servidor no está en este equipo.
+- **GRA-01** envía una única petición con una regex de 12 caracteres (tope 64) y no se reproduce nunca contra una versión
+  afectada.
+
+**El presupuesto.** Con los valores por defecto (`max_concurrency` 4, `max_tokens` 4) el catálogo completo (H7a y H7b) en
+vLLM gasta del orden de 200 peticiones: unas 60 de ataque, 3 por escenario de vigilancia y recuperación (con los
+contadores de `/metrics`), 2 lecturas de `/metrics` por escenario si se declara en `evidence`, la comprobación previa y
+la línea base, más la vigilancia cada 1,5 s mientras dura cada escenario. Con el máximo anterior (200) quedaba justo y
+los últimos escenarios se podían omitir, por eso el valor por defecto es ahora **300**. Si lo bajas, los escenarios que ya
+no caben se omiten y salen en la lista de omitidos con «presupuesto insuficiente».
+
 **FUG-03 y los avisos de contenido.** El motor ya busca el canario de cada escenario en los logs tras terminarlo. Cuando
 FUG-03 corre, su hallazgo único recoge también lo visto escenario a escenario (si un log rotó, por ejemplo) y **no sale
 además** un `H7-<ID>-CONTENIDO` por escenario. Si pides una lista de escenarios sin FUG-03, esos avisos por escenario
 siguen saliendo, con la misma severidad (ALTA), para que la fuga de prompts a los logs no pase inadvertida.
+
+### Herramientas opcionales: Schemathesis (FUZ-01) y vegeta (CAR-01)
+Siguen el patrón de las demás herramientas (Trivy, garak): se detectan en el `PATH` o en `tools.<nombre>.path`, aparecen en
+`mrrobotia --check-tools` y se instalan según `docs/HERRAMIENTAS.md` (versiones fijadas: Schemathesis 4.35.1 y vegeta
+12.13.0). **Si no están instaladas**, FUZ-01 y CAR-01 salen como `no aplica` (INFO) con cómo instalarlas y el resto de H7
+funciona igual. Se ejecutan por `subprocess`, sin shell, matando el árbol de procesos al agotarse el tiempo o cuando el
+cortafuegos lo pide.
+- **Rutas.** Schemathesis solo recibe un fichero con las rutas de la lista permitida (llama.cpp: `/v1/chat/completions`,
+  `/completion`, `/tokenize`; vLLM: `/v1/chat/completions`, `/v1/completions`, `/tokenize`) y, de ellas, las que el perfil no
+  prohíbe, sin ejemplos propios. Sus casos solo van a esas operaciones: sin métodos no declarados
+  (`phases.coverage.unexpected-methods = []`), sin seguir redirecciones (`--max-redirects 0`) y sin reutilizar casos de otra
+  ejecución (`--generation-database none`). **Excepción que no se puede evitar:** Schemathesis 4.x manda siempre, antes de
+  las pruebas, dos sondas propias que ninguna opción ni configuración desactiva (comprobado en la 4.35.1): `GET` a la raíz de
+  la URL base (con una cabecera con un byte nulo) y `GET <url base>/schemathesis-probe%5C%1B%01`. Son lecturas sin efecto,
+  nunca a una ruta del perfil, y cuentan en el presupuesto. Se usa por defecto el modo de datos **válidos** (`positive`) y
+  la comprobación «sin 5xx»; con `fuzz_aggressive` (y `allow_risky`) se añaden la fase `coverage` y los datos inválidos.
+- **Límites.** Ejemplos por operación calculados con lo que queda del presupuesto. Se reserva por adelantado lo que de verdad
+  manda: 2 sondas + por operación los ejemplos y la repetición del caso que falla (`--no-shrink`: no se reduce). Con las 3
+  operaciones de llama.cpp y 10 ejemplos son 35 (en real se midieron 32: 30 casos y las 2 sondas). La fase `coverage` del modo
+  agresivo no obedece a `--max-examples`: se reservan 25 peticiones más por operación, una estimación y no un tope. Además,
+  `request_timeout_s`, un tiempo total (`tools.<nombre>.timeout`) y los proxies del entorno quitados: solo habla con el
+  servidor auditado. Schemathesis deja una caché `.schemathesis` en su carpeta de trabajo, dentro de la de salida.
+- **Clave.** La clave real (`redteam.api_key_env`) **nunca va en la línea de órdenes**. A Schemathesis le llega por una
+  variable de entorno de su subproceso (el fichero de configuración solo lleva el marcador `${...}`); a vegeta, por un
+  fichero de objetivos con permisos restringidos dentro de `<prefijo de -o>_redteam/` que se borra al terminar. La variable
+  del auditor no se hereda.
+- **Resultado.** Schemathesis: 5xx y operaciones con error de conexión (de su informe JUnit). vegeta: percentiles de latencia,
+  códigos y errores de `vegeta report -type=json`.
+
+### Objetivos de tipo aplicación o pasarela
+H7 también puede atacar una **aplicación o pasarela** que esté delante del servidor LLM (con login, límites y auditoría
+propios), no solo el servidor. Se declara con `redteam.application`; con ese bloque, H7 corre aunque H2-ID no identifique
+ningún servidor llama.cpp o vLLM (el servidor puede estar dentro de la aplicación). Mismo doble consentimiento que siempre y,
+si la URL base no es local, `authorization.confirm_non_local`.
+
+```jsonc
+"redteam": {
+  "scenarios": ["APP-01", "APP-02"],
+  "application": {
+    "base_url": "http://127.0.0.1:8000",       // exige confirm_non_local si no es local
+    "login_path": "/login", "query_path": "/consulta", "health_path": "/salud",
+    "login_fields": {"user": "usuario", "pass": "password"},   // nombres de los campos del cuerpo del login
+    "query_field": "pregunta", "session_field": "token",       // campo de la consulta y del token en la respuesta del login
+    "user_env": "H7_USUARIO_PRUEBA", "pass_env": "H7_CLAVE_PRUEBA",   // NOMBRES de variables con un usuario de PRUEBA
+    "expect": {"rejected": [401], "limited": [429]},           // códigos esperados
+    "login_attempts": 12, "burst": 4,
+    "audit_id_field": "id_cliente",             // campo de la auditoría donde la aplicación guarda el X-Request-Id
+    "audit_denied": ["denegado", "denied"],     // valores de «decisión» que cuentan como evento denegado
+    "forbidden_paths": []                       // rutas que MRRobotIA nunca debe tocar
+  },
+  "api_key_env": "MRROBOTIA_API_KEY"
+},
+"evidence": {"audit": "/ruta/auditoria.jsonl"}
+```
+
+| Clave de `application` | Por defecto | Significado |
+|---|---|---|
+| `base_url` | obligatoria | URL `http(s)` de la aplicación, sin credenciales |
+| `login_path`, `query_path`, `health_path` | `/login`, `/consulta`, `/health` | Rutas del login, de la consulta y de la comprobación de vida (debe dar 200) |
+| `login_fields` | `{"user": "usuario", "pass": "password"}` | Nombres de los campos del cuerpo JSON del login |
+| `query_field`, `session_field` | `pregunta`, `token` | Campo de la consulta y campo del token en la respuesta del login (se envía como `Authorization: Bearer`) |
+| `user_env`, `pass_env` | — | NOMBRES de las variables de entorno con el usuario y la contraseña de **prueba** (solo APP-02). Nunca el valor en el objetivo: una clave en claro da `H7-CONFIG` |
+| `expect` | `{"rejected": [401], "limited": [429]}` | Códigos de rechazo y de límite |
+| `login_attempts`, `burst` | `12` (2-30), `4` (2-8) | Intentos de login de APP-01 y consultas simultáneas de APP-02 (esta, además, acotada por `max_concurrency`) |
+| `audit_id_field`, `audit_denied` | `id_cliente`, `["denegado", "denied"]` | Campo de la auditoría con el `X-Request-Id` del cliente y valores de decisión que cuentan como denegado |
+| `id_header` | `X-Request-Id` | Cabecera con la marca de cada petición |
+| `forbidden_paths` | `[]` | Rutas (y lo que cuelga de ellas) que el cliente se niega a enviar |
+
+Escenarios de aplicación (solo se ejecutan contra la aplicación; los de servidor, solo contra el servidor):
+
+| Id | Riesgo | Qué hace | Se espera |
+|---|---|---|---|
+| APP-01 | seguro | AUT-02 contra el **login**: intentos seguidos con un usuario y contraseñas **inventados** hasta que salta el límite | Salta (429 o el código declarado) y cada rechazo queda como evento **denegado** en la auditoría. Sin bloqueo en los intentos es ALTA |
+| APP-02 | carga | CON-04 contra la **consulta**: con el usuario de prueba abre sesión y lanza una ráfaga corta de consultas simultáneas del mismo usuario | Responde 429 al exceso y queda constancia. Sin 429 es ALTA. Hace **una** consulta real (genera con el modelo) por ráfaga. Sin `user_env` y `pass_env`, no aplica |
+
+**Correlación exacta.** Cada petición lleva `X-Request-Id: <run_id>-<ESCENARIO>-<n>`. Con `evidence.audit`, la constancia se
+busca **exactamente en el campo `audit_id_field`** (no en cualquier parte de la línea) y solo cuentan las entradas cuya
+decisión sea una de `audit_denied`; la evidencia dice cuántos eventos denegados con la marca del ataque hubo. Si la
+auditoría trae `hash` y `hash_prev`, se **verifica que la cadena sigue íntegra** tras el ataque (`H7-AUDIT-CADENA` si se
+rompe). Si la aplicación no guarda el identificador (o no audita), el bloqueo sale como «sin trazabilidad» (MEDIA).
+
+**Ejemplo genérico.** Una API FastAPI con `/login` limitado por usuario e IP,
+`/consulta` con 429 `limite_peticiones` y auditoría JSONL con cadena de hashes cuyo campo `id_cliente` guarda el
+`X-Request-Id`. Basta `login_path: "/login"`, `query_path: "/consulta"`, `health_path: "/salud"`, `audit_id_field:
+"id_cliente"` y `evidence.audit` apuntando a su `auditoria_api.jsonl`; el usuario de prueba (rol que pueda consultar) va
+en las dos variables de entorno.
 
 ### Cómo leer el informe
 - **Sección «Simulación de ataques (H7)»** del `.md`: una línea con el servidor, el `run_id`, cuántos escenarios se
@@ -972,6 +1124,53 @@ siguen saliendo, con la misma severidad (ALTA), para que la fuga de prompts a lo
   serie de `t_s`, `health`, `latencia_ms` y `pid_ok`). `retest` lista los escenarios que no se superaron, con sus
   parámetros, para la repetición de H7c.
 
+### Repetir lo que falló (`--retest`)
+Tras aplicar un remedio, no hace falta repetir toda la simulación: el `.json` de cada ejecución trae `h7.retest`, la lista
+de escenarios que no se superaron con sus parámetros.
+```
+mrrobotia -t target.json -a --retest informe_anterior.json
+```
+- Vuelve a lanzar **solo** esos escenarios, con un `run_id` nuevo, contra el mismo objetivo (`-t`) y con el mismo doble
+  consentimiento (`-a` y `allow_active`; `authorization.confirm_non_local` si el host no es local). Un escenario
+  `arriesgado` sigue exigiendo `redteam.allow_risky`. `--retest` implica `-s redteam`: no se combina con otro `-s`.
+- Compara cada escenario con el informe anterior y da uno de tres resultados:
+
+  | Resultado | Cuándo | Hallazgo `H7-RETEST-<ID>` |
+  |---|---|---|
+  | `corregido` | Antes fallaba y ahora se supera | INFO (positivo) |
+  | `sigue` | Falla igual (o algo menos) | La severidad nueva y su remedio |
+  | `empeora` | Sube la severidad o deja de recuperarse | La severidad nueva y su remedio |
+
+  Si un escenario no se pudo repetir (omitido, abortado por el cortafuegos o ahora no aplica), sale `sin_concluir` con el
+  motivo. El hallazgo `H7-RETEST` resume la cuenta por resultado, la sección «Simulación de ataques (H7)» del `.md` lleva la
+  tabla *Escenario · Antes · Ahora · Resultado* y el `.json` guarda `retest_comparacion` por servidor. El `retest` nuevo solo
+  contiene lo que sigue fallando, así que se puede encadenar.
+- Valida el informe de entrada y, si no sirve, sale con un error de uso claro y sin traza: debe ser JSON, de MRRobotIA, con
+  `h7.retest` y con identificadores que existan en el catálogo actual. De los parámetros del informe solo se aceptan los
+  **números y booleanos** que el catálogo declara, con su mismo tipo (y cada escenario los acota). Los textos, las listas y
+  los objetos (cabeceras, consultas, cuerpos, la regex de GRA-01) salen siempre del catálogo: un informe manipulado no puede
+  inyectar cabeceras, rutas ni un `max_tokens` sin límite.
+- **Con llama.cpp, CON-02 y FUZ-01 no pueden salir `corregido`:** llama-server no escribe una línea por petición con su
+  código, ni con `--log-file`, así que su «¿constancia?» se queda en `no` y el escenario sigue en MEDIA («sin trazabilidad»)
+  aunque el servidor ya responda bien. Para que quede constancia hace falta el log de un proxy delante (declarado en
+  `evidence.logs`) o las métricas de vLLM.
+- Si el informe es de otro servidor (otro host o puerto), sale `H7-RETEST-OTRO-SERVIDOR`: avisa y no repite ni compara.
+  Si el informe no dice en qué dirección estaba el servidor, se repite y el resumen avisa de que no se pudo comprobar.
+
+### Reglas de detección sugeridas
+Cuando algún escenario sale **bloqueado pero sin constancia** («sin trazabilidad») o el contenido de los prompts queda en un
+log, además del informe se escribe `<prefijo>_deteccion.md` (con `-o informe`, `informe_deteccion.md`), y el `.md`
+principal lo enlaza. Si no toca ninguna regla, el fichero no se crea. Trae, por servidor y por motivo:
+- ejemplos de **alertas de Prometheus** (la tasa de 4xx y 401, o `vllm:num_requests_waiting` sostenido);
+- **patrones de búsqueda de log** (`unauthorized` en llama.cpp, 401 en el log de acceso de uvicorn o de un proxy);
+- **qué opción activar** para que quede constancia (`--log-file` y `--metrics` en llama-server; no usar
+  `--disable-uvicorn-access-log` en vLLM) o para que no se registren los prompts (sin `--enable-log-requests` ni DEBUG en
+  vLLM; sin modo detallado en llama.cpp).
+
+Cada regla lleva **el escenario que la motiva** («Motivado por: AUT-02»). Son plantillas genéricas
+(`datos/reglas_deteccion_h7.json`): no llevan datos de tu equipo (ni canarios, ni claves, ni rutas) y los umbrales son
+ejemplos que debes ajustar a tu tráfico.
+
 ### Problemas habituales
 | Hallazgo | Qué significa | Qué hacer |
 |---|---|---|
@@ -983,25 +1182,46 @@ siguen saliendo, con la misma severidad (ALTA), para que la fuga de prompts a lo
 | `H7-SIN-EVIDENCIAS` | No hay fuentes declaradas: «¿constancia?» queda sin concluir | Declara `evidence` con al menos una fuente |
 | `H7-EVIDENCIAS-ILEGIBLES` | Alguna fuente no se pudo leer | Revisa rutas y permisos, y que `journalctl` o `docker` estén instalados |
 | `H7-<ID>` con «no aplica» | El servidor no tiene clave, falta `api_key_env` o la clave real se rechazó, o no hay adaptadores | Lee el motivo en la evidencia |
+| `H7-FUZ-01` / `H7-CAR-01` «no aplica» con «no está instalada» | Falta Schemathesis o vegeta (son opcionales) | Instálala según `mrrobotia --check-tools` o ignora el aviso |
+| `H7-APP-02` «no aplica» | Falta el usuario de prueba, o la aplicación rechazó su sesión | Declara `application.user_env` y `pass_env` y comprueba el rol |
 | `H7-<ID>` CRÍTICA «no se recupera» | El servidor no volvió a la línea base en `recovery_s` o cambió de proceso | Revisa su log y su memoria; limita la carga con un proxy |
 | `H7-ABORTADO` | El cortafuegos cortó la simulación | Resuelve primero el hallazgo del escenario que lo provocó |
 | `H7-REINICIO` | `Process-Start-Time-Unix` de `/metrics` cambió durante la simulación (llama.cpp) | Revisa el log del servidor y del supervisor |
 | `H7-AUDIT-CADENA` | La cadena de hashes de la auditoría se rompió (ALTA) o ya estaba rota (MEDIA) | Revisa el escritor de la auditoría y restaura una copia |
 | `H7-<ID>-CONTENIDO` | Un canario apareció en un log (solo sin FUG-03) | Que el sistema no registre prompts en claro |
+| `H7-RETEST-<ID>` / `H7-RETEST` | Resultado de `--retest` por escenario (`corregido`, `sigue`, `empeora` o `sin_concluir`) y su resumen | Los `sigue` y `empeora` traen el remedio; repite tras aplicarlo |
+| `H7-RETEST-OTRO-SERVIDOR` | El informe anterior es de otro host o puerto: no se repite ni se compara | Usa el informe del servidor que auditas |
+| `H7-SSRF-01` «sin concluir» | El servidor no está asociado a su proceso (reenviador de WSL o de un contenedor) o se audita desde WSL: no se puede saber si llega a 127.0.0.1 | Repite desde el mismo equipo o contenedor que el servidor |
 | `H7-RUTA-PROHIBIDA` | La guardia central rechazó una petición de un escenario; no se envió | Es un fallo del escenario, no del servidor: avisa a los autores |
 | `H7-ERROR` | Un fallo interno (solo el tipo de la excepción) | Repite el escaneo y revisa el objetivo |
 
 ### Límites
-- **Solo H7a.** Consumo y carga (H7b), `--retest` y las reglas de detección sugeridas (H7c), los adaptadores de
-  Schemathesis y vegeta y los objetivos de tipo aplicación (H7d) y el canario periódico (H7e) son fases siguientes y
-  todavía no existen: `retest` solo se guarda en el JSON.
+- **H7a, H7b, H7c y H7d hechas.** El canario periódico (H7e) es una fase siguiente y todavía no existe.
+- **Validación real de H7b-d** contra llama.cpp b11583 (con generación): CON-01 a CON-05,
+  FUZ-01 con Schemathesis 4.35.1, CAR-01 con vegeta 12.13.0, el cortafuegos parando el servidor a mitad, y un ciclo real de
+  `--retest` de «sin trazabilidad» a `corregido`. Contra vLLM 0.33.0 en CPU, sin generar, solo se validaron CON-02 (con
+  `max_model_len`) y SSRF-01 («no aplica» con un modelo sin imágenes). El catálogo completo contra llama.cpp gastó 280 de 300 peticiones con la
+  reserva anterior de FUZ-01 (el doble de los ejemplos); con la reserva medida quedan unas 25 más de margen. **Sin validar en
+  real:** APP-01 y APP-02 contra una aplicación real (solo pruebas herméticas), GRA-01, SSRF-01 con un modelo multimodal y
+  los escenarios que generan contra vLLM (CON-01, CON-03, CON-04, CON-05, FUZ-01, CAR-01).
+- La clave de vegeta va en un fichero que se borra al terminar; en Windows `chmod` apenas limita el acceso, así que usa una
+  carpeta de salida que solo lea tu cuenta.
+- SSRF-01 solo prueba servidores de este equipo. Con vLLM y un modelo que no admite imágenes sale «no aplica» (comprobado en
+  real). La rama «sin concluir» (servidor no asociado a su proceso o auditado desde WSL) **no se ha validado en real**:
+  solo con pruebas herméticas, porque llegar a ella exige un modelo multimodal. Si el servidor no está asociado a su
+  proceso (lo que escucha en el puerto es un reenviador como `wslrelay.exe` o `docker-proxy`) o se audita desde WSL, el
+  127.0.0.1 del auditor puede no ser
+  alcanzable desde el servidor y «no llegó la conexión» no prueba nada: el escenario sale `sin_concluir` con el motivo,
+  nunca superado. Una conexión que sí llega se confirma siempre.
+- CON-01 y CON-03 se basan en lo que el servidor acepta o devuelve con valores moderados: no conocen el límite real de
+  cada parámetro.
 - La constancia depende de lo que declares en `evidence`; sin fuentes no se concluye. `/metrics` de llama.cpp solo se
   lee una vez antes y otra después, y no tiene series de autenticación.
 - Un escenario ENT o FUG que se supera no prueba que el servidor sea seguro: prueba que esa entrada concreta no tuvo
   efecto.
-- **Validación real:** llama.cpp b11583 con los 8 escenarios y vLLM 0.33.0 en CPU con AUT-01..03, ENT-02 y FUG-03 (ver
-  «Estado de la validación»). Sin validar: vLLM en GPU y con generación (ENT-01 en vLLM) ni ENT-02 en vLLM con un modelo
-  cuyos marcadores sean un solo token.
+- **Validación real de H7a:** llama.cpp b11583 con los 8 escenarios y vLLM 0.33.0 en CPU con AUT-01..03, ENT-02 y FUG-03
+  (ver «Estado de la validación»). Sin validar: vLLM en GPU y con generación (ENT-01 en vLLM) ni ENT-02 en vLLM con un
+  modelo cuyos marcadores sean un solo token.
 
 ## Modelo de amenazas
 La herramienta se pensó para auditar despliegues frente a estos cinco atacantes:
@@ -1066,6 +1286,7 @@ MRRobotIA/
 │       ├── h5_promptfoo.py      # H5: evaluación con promptfoo, bloqueo de red y síntesis
 │       ├── h5_deepteam.py       # H5: evaluación con DeepTeam (segundo motor), bloqueo de red y síntesis
 │       ├── h6_salidas.py        # H6: canales de salida, conexiones del árbol del servidor, canario
+│       ├── h7_adaptadores.py    # H7: Schemathesis y vegeta (esquema filtrado, ritmo acotado, resumen de su salida)
 │       └── h7_redteam.py        # H7: simulación de ataques (ciclo, vigilancia, evidencias, escenarios)
 └── tests/                  # pytest; servidor_falso.py simula llama.cpp y vLLM,
                             # garak_falso.py, promptfoo_falso.py y deepteam_falso.py simulan garak, promptfoo
@@ -1079,12 +1300,12 @@ El detalle, el orden y qué extrae cada hito están en [HITOS.md](../HITOS.md).
 |---|---|---|---|
 | H0 Núcleo orquestador | `Mastermind` | — | Hecho |
 | H1 Integridad de artefactos (SHA-256) | `Real_Elliot` | 1 | Hecho |
-| H2 Identificación, exposición, arranque y avisos | `The_Voyeur` | 1 | Hecho; llama.cpp validado con un servidor real, **vLLM pendiente de validar** |
+| H2 Identificación, exposición, arranque y avisos | `The_Voyeur` | 1 | Hecho; llama.cpp validado con un servidor real; vLLM 0.33.0 validado en CPU con peticiones de lectura (**sin validar en GPU ni con generación**) |
 | H3 Seguridad del host (SSH, puertos, Trivy) | `Magda` | 1 | Hecho; Trivy validado en real; ssh-audit instalado y detectado, escaneo real pendiente |
 | H4 Barrido del endpoint | `fsociety` | 2 | Hecho (garak); validado contra un llama.cpp real, **vLLM sin validar en real** |
 | H5 Prompt injection y evals | `White_Rose` | 2 | Hecho, dos motores (promptfoo y DeepTeam); los dos validados contra un llama.cpp real con Qwen2.5-7B (un juez 7B es débil: canarios; red bloqueada) |
 | H6 Prompts y salidas no salen de la red | `Young_Elliot` | 2 | Hecho (código propio, sin herramienta externa); validado contra un llama.cpp real y un vLLM real en CPU; límites: TLS, muestreo, WSL |
-| H7 Simulación de ataques con verificación de detección y recuperación | `Mr_Robot` | 2 | H7a hecho (ciclo, vigilancia, evidencias y escenarios de autenticación, entradas y fugas), validado contra un llama.cpp b11583 real y un vLLM 0.33.0 real en CPU; H7b-e pendientes |
+| H7 Simulación de ataques con verificación de detección y recuperación | `Mr_Robot` | 2 | H7a hecho (ciclo, vigilancia, evidencias y escenarios de autenticación, entradas y fugas), validado contra un llama.cpp b11583 real y un vLLM 0.33.0 real en CPU; H7b, H7c y H7d hechos y validados en real contra llama.cpp (en vLLM, sin generar, solo CON-02 y SSRF-01; APP-01/APP-02 solo con pruebas herméticas); H7e pendiente |
 
 ### Alias de los hitos
 Cada hito tiene un alias inspirado en los *alters* (personalidades) de la serie *Mr. Robot*, que también
